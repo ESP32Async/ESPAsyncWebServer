@@ -87,9 +87,6 @@ private:
   // bind AsyncTCP callbacks (ack/poll/timeout/disconnect) to this client;
   // called by AsyncEventSource::_addClient() once the client is shared-owned
   void _attach();
-  // detach from the owning server (used when the server dies before the client)
-  // and close the connection
-  void _detach();
   void _onAck(size_t len, uint32_t time);
   void _onPoll();
   void _onTimeout(uint32_t time);
