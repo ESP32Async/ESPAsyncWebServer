@@ -96,7 +96,7 @@ private:
   void _onDisconnect();
 
   // Created by AsyncEventSourceResponse::_respond() without a connection;
-  // AsyncEventSource::_addClient() adopts the request's and lists the client.
+  // AsyncEventSourceResponse::_ack() hands it the request's.
   AsyncEventSourceClient(AsyncClient *client, AsyncEventSource *server, uint32_t lastId = 0);
 
 public:
@@ -299,13 +299,12 @@ class AsyncEventSourceResponse : public AsyncWebServerResponse {
 private:
   friend class AsyncEventSource;
   AsyncEventSource *_server;
+  AsyncEventSourceClientPtr _client;  // allocated by _respond(), adopted by _ack()
   AsyncEventSourceResponse(AsyncEventSource *server);
 
 public:
   void _respond(AsyncWebServerRequest *request) override;
-  size_t _ack(AsyncWebServerRequest *request, size_t len, uint32_t time) override {
-    return 0;
-  };
+  size_t _ack(AsyncWebServerRequest *request, size_t len, uint32_t time) override;
   bool _sourceValid() const override {
     return true;
   }

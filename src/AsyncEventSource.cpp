@@ -326,14 +326,10 @@ void AsyncEventSource::authorizeConnect(ArAuthorizeConnectHandler cb) {
 }
 
 void AsyncEventSource::_addClient(const AsyncEventSourceClientPtr &client, AsyncWebServerRequest *request) {
-  // The client was pre-allocated in AsyncEventSourceResponse::_respond(), before
-  // any bytes were written to the socket.
+  // Called from a network callback of the request, so no other event of this
+  // connection can run until _addClient() returns, and none is lost in between.
   client->_client = request->clientRelease();
-
-  // Network callbacks are attached here (not in the constructor) because they rely on
-  // shared_from_this(), which requires shared_ptr ownership.
-  // We are running on the AsyncTCP task here, so none of the network event callbacks will
-  // execute until after _addClient returns.
+  // Not in the constructor: needs shared_from_this().
   client->_attach();
 
   // Run user connect callback before adding the client to the list.
@@ -501,19 +497,29 @@ void AsyncEventSourceResponse::_respond(AsyncWebServerRequest *request) {
     lastId = strtoul(request->getHeader(T_Last_Event_ID)->value().c_str(), nullptr, 10);
   }
   // Allocate the SSE client before committing anything to the connection, so
-  // an allocation failure can still be answered with 503 on the raw HTTP
-  // connection (after clientRelease() the request can no longer respond).
-  // The connection itself is adopted from the request inside _addClient().
-  AsyncEventSourceClientPtr client(new (std::nothrow) AsyncEventSourceClient(nullptr, _server, lastId));
-  if (!client) {
+  // an allocation failure can still be answered with 503.
+  _client.reset(new (std::nothrow) AsyncEventSourceClient(nullptr, _server, lastId));
+  if (!_client) {
     async_ws_log_e("Failed to allocate");
     _state = RESPONSE_FAILED;
     request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
     return;
   }
   request->client()->write(out.c_str(), _headLength, ASYNC_WRITE_FLAG_COPY);
-  // Hold the request in scope for the connect callback to inspect
-  // (clientRelease() inside _addClient() drops the request's self-reference)
-  std::shared_ptr<AsyncWebServerRequest> reqLock = request->shared_from_this();
-  _server->_addClient(client, request);
+  // Not finished: the request would close the connection on the next ack.
+  _state = RESPONSE_WAIT_ACK;
+}
+
+size_t AsyncEventSourceResponse::_ack(AsyncWebServerRequest *request, size_t len, uint32_t time) {
+  (void)len;
+  (void)time;
+  // The request's ack and poll callbacks call this, so the connection changes
+  // hands in order with its own events. If it drops first, the request is told,
+  // and deletes this response with the unadopted client. The request's own
+  // callback pins it, and so this response, until we return.
+  if (_client) {
+    AsyncEventSourceClientPtr client = std::move(_client);
+    _server->_addClient(client, request);
+  }
+  return 0;
 }
