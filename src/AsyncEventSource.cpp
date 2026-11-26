@@ -341,10 +341,10 @@ void AsyncEventSource::_addClient(const AsyncEventSourceClientPtr &client, Async
     _connectcb(request, client);
   }
 
-  // connected() is false before a disconnect is reported, so either that
-  // report finds the client listed, or it is never listed.
+  // List the client unless its disconnect has been reported. One that is down
+  // but not yet reported is listed: the report is ours, and erases it.
   asyncsrv::lock_guard_type lock(_client_queue_lock);
-  if (client->connected()) {
+  if (client->_server) {
     _clients.emplace_back(client);
     _adjust_inflight_window();
   }
@@ -357,6 +357,7 @@ void AsyncEventSource::_handleDisconnect(AsyncEventSourceClient *client) {
     _disconnectcb(client->shared_from_this());
   }
   asyncsrv::lock_guard_type lock(_client_queue_lock);
+  client->_server = nullptr;  // reported: _addClient() must not list it
   for (auto i = _clients.begin(); i != _clients.end(); ++i) {
     if (i->get() == client) {
       _clients.erase(i);
