@@ -394,9 +394,8 @@ void AsyncEventSource::close() {
     }
   }
   for (const auto &c : live) {
-    if (c->connected()) {
-      c->close();
-    }
+    // Unconditional: this also reports a disconnect that is still queued.
+    c->close();
   }
 }
 
