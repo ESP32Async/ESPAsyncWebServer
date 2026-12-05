@@ -44,12 +44,13 @@ const char *fs::FileOpenMode::write = "w";
 const char *fs::FileOpenMode::append = "a";
 #endif
 
-static void _onClientConnect(void *s, AsyncClient *c) {
+void AsyncWebServer::_onClientConnect(void *s, AsyncClient *c) {
+  AsyncWebServer *server = static_cast<AsyncWebServer *>(s);
   if (c == NULL) {
     return;
   }
-  c->setRxTimeout(3);
-  std::shared_ptr<AsyncWebServerRequest> r = AsyncWebServerRequest::create(static_cast<AsyncWebServer *>(s), c);
+  c->setRxTimeout(server->_httpRxTimeout);
+  std::shared_ptr<AsyncWebServerRequest> r = AsyncWebServerRequest::create(server, c);
   if (!r) {
     c->abort();
     delete c;
