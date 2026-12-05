@@ -65,6 +65,14 @@
 #endif
 #endif
 
+// Default RX inactivity timeout, in seconds, applied to each new TCP connection
+// before any HTTP byte is received (AsyncClient::setRxTimeout()). WebSocket and
+// Server-Sent Event connections later disable it; request filters/handlers can
+// adjust it per-request with request->client()->setRxTimeout(). 0 disables it.
+#if !defined(ASYNCWEBSERVER_HTTP_RX_TIMEOUT)
+#define ASYNCWEBSERVER_HTTP_RX_TIMEOUT 3
+#endif
+
 // Validity window, in seconds, of a Digest authentication nonce.
 // Statelessness relies on the nonce embedding its issuing time: beyond this window
 // the nonce is stale and clients must re-authenticate (silently, via stale=true).
@@ -1909,6 +1917,8 @@ protected:
   // Catch-all handler, also tracked with asyncsrv::MaybeOwned for consistent ownership semantics.
   // A catch-all handler is always installed (never nullptr).
   asyncsrv::MaybeOwned<AsyncCallbackWebHandler> _catchAllHandler;
+  // RX inactivity timeout (seconds) applied to each new HTTP connection.
+  uint32_t _httpRxTimeout = ASYNCWEBSERVER_HTTP_RX_TIMEOUT;
 
   // Stateless Digest auth anti-replay: the nonce embeds
   // its issuing time and is HMAC-signed with this per-instance secret, so no
@@ -1923,6 +1933,8 @@ protected:
     String opaque;
   };
   DigestAuthContext *_digest = nullptr;
+
+  static void _onClientConnect(void *s, AsyncClient *c);
 
   /**
    * @brief Digest auth context, initializing it on first use.
@@ -1995,6 +2007,22 @@ public:
 
   void begin();
   void end();
+
+  /**
+   * @brief Set the RX inactivity timeout, in seconds, applied to each new HTTP connection
+   * before any request byte is received.
+   *
+   * This is the window a client has to send its (possibly delayed) request head and
+   * body. Once headers are received, handlers and filters can adjust the timeout
+   * per-request with `request->client()->setRxTimeout()`; WebSocket and Server-Sent
+   * Event connections disable it entirely.
+   *
+   * Call before `begin()`. 0 disables the timeout.
+   * @param seconds default: ASYNCWEBSERVER_HTTP_RX_TIMEOUT (3s)
+   */
+  void setDefaultHTTPRxTimeout(uint32_t seconds) {
+    _httpRxTimeout = seconds;
+  }
 
   tcp_state state() const {
 #ifdef ESP8266
