@@ -329,7 +329,12 @@ size_t AsyncBasicResponse::write_send_buffs(AsyncWebServerRequest *request, size
       _state = RESPONSE_END;
     }
   }
-
+  
+  // A zero-length body makes AsyncClient::write() return without sending, leaving the headers queued until the next TCP poll.
+  if (_state == RESPONSE_END && _content.length() == 0) {
+    request->client()->send();
+  }
+  
   return payloadlen;
 }
 
