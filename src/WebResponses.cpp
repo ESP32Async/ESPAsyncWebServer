@@ -305,29 +305,25 @@ size_t AsyncBasicResponse::write_send_buffs(AsyncWebServerRequest *request, size
     size_t const pcb_written =
       request->client()->add(_assembled_headers.c_str() + _writtenHeadersLength, _assembled_headers.length() - _writtenHeadersLength, ASYNC_WRITE_FLAG_COPY);
     _writtenHeadersLength += pcb_written;
-    if (_writtenHeadersLength < _assembled_headers.length()) {
-      // we were not able to fit all headers in current buff, send this part here and return later for the rest
-      if (!request->client()->send()) {
-        // something is wrong, what should we do here?
-        request->client()->close();
-        return 0;
-      }
-      return pcb_written;
-    }
-    // otherwise we've added all the (remainder) headers in current buff, go on with content
-    _state = RESPONSE_CONTENT;
     payloadlen += pcb_written;
-    _assembled_headers = String();  // clear
+    if (_writtenHeadersLength == _assembled_headers.length()) {
+      _state = RESPONSE_CONTENT;
+      _assembled_headers = String();  // clear
+    }
   }
 
   if (_state == RESPONSE_CONTENT) {
-    size_t const pcb_written = request->client()->write(_content.c_str() + _sentLength, _content.length() - _sentLength, ASYNC_WRITE_FLAG_COPY);
+    size_t const pcb_written = request->client()->add(_content.c_str() + _sentLength, _content.length() - _sentLength, ASYNC_WRITE_FLAG_COPY);
     _sentLength += pcb_written;  // body written data
     payloadlen += pcb_written;   // data writtent in current buff
     if (_sentLength >= _content.length()) {
       // we've just sent all the (remainder) data in current buff, complete the response
       _state = RESPONSE_END;
     }
+  }
+
+  if (payloadlen > 0) {
+    request->client()->send();
   }
 
   return payloadlen;
