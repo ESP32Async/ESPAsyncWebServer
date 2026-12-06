@@ -152,10 +152,15 @@ void AsyncEventSourceClient::_attach() {
 }
 
 AsyncEventSourceClient::~AsyncEventSourceClient() {
-  // No disconnect is owed by now - the server holds a handle until one is
-  // reported, and _detach() closes - so ~AsyncClient reports nothing back here.
+  // The server holds a handle until the disconnect is reported, so one is owed
+  // only if the server was destroyed first. ~AsyncClient must not report it
+  // here: the callback would pin an expired object.
   // This often runs inside that disconnect callback, as its pin is released.
-  delete _client;
+  // _client is null if the connection was never adopted.
+  if (_client) {
+    _client->onDisconnect(nullptr, nullptr);
+    delete _client;
+  }
 }
 
 bool AsyncEventSourceClient::_queueMessage(AsyncEvent_SharedData_t &&msg) {
@@ -214,7 +219,7 @@ void AsyncEventSourceClient::_onPoll() {
 }
 
 void AsyncEventSourceClient::_onTimeout(uint32_t time __attribute__((unused))) {
-  _client->close();
+  close();
 }
 
 void AsyncEventSourceClient::_onDisconnect() {
@@ -233,14 +238,11 @@ void AsyncEventSourceClient::_onDisconnect() {
 }
 
 void AsyncEventSourceClient::close() {
-  if (_client) {
-    _client->close();
-  }
-}
-
-void AsyncEventSourceClient::_detach() {
-  _server = nullptr;
-  close();
+#if defined(ESP8266) || defined(TARGET_RP2040) || defined(TARGET_RP2350) || defined(PICO_RP2040) || defined(PICO_RP2350)
+  _client->close(true);  // close() waits for a poll there, so reports later
+#else
+  _client->close();
+#endif
 }
 
 bool AsyncEventSourceClient::send(const char *message, const char *event, uint32_t id, uint32_t reconnect) {
@@ -306,18 +308,13 @@ void AsyncEventSourceClient::set_max_inflight_bytes(size_t value) {
 /*  AsyncEventSource  */
 
 AsyncEventSource::~AsyncEventSource() {
+  // Note this is not fully safe with AsyncTCP <=3.6 as it does not guarantee that closing a client
+  // will not be racing with a network callback that might also be closing the client.
   close();
-  // Detach any client whose handle an application may still hold: the server
-  // object is going away, so clients must not touch it anymore. New clients
-  // cannot appear past this point: the handler is removed from the server
-  // before destruction begins.
-  std::list<AsyncEventSourceClientPtr> leftovers;
-  {
-    asyncsrv::lock_guard_type lock(_client_queue_lock);
-    leftovers.splice(leftovers.end(), _clients);
-  }
-  for (const auto &c : leftovers) {
-    c->_detach();
+  // A report already under way must not reach this server.
+  asyncsrv::lock_guard_type lock(_client_queue_lock);
+  for (const auto &c : _clients) {
+    c->_server = nullptr;
   }
 }
 
@@ -328,24 +325,10 @@ void AsyncEventSource::authorizeConnect(ArAuthorizeConnectHandler cb) {
 }
 
 void AsyncEventSource::_addClient(const AsyncEventSourceClientPtr &client, AsyncWebServerRequest *request) {
-  if (!client) {
-    return;
-  }
-  if (!client->_client && request) {
-    // Adopt the connection from the request. The client was pre-allocated
-    // (before any bytes were written to the socket) in AsyncEventSourceResponse::_respond().
-    client->_client = request->clientRelease();
-  }
-  if (!client->_client) {
-    // No connection to adopt (e.g. the request was already gone): drop the
-    // half-constructed client instead of registering a zombie.
-    return;
-  }
-
-  // Network callbacks are attached here (not in the constructor) because they rely on
-  // shared_from_this(), which requires shared_ptr ownership.
-  // We are running on the AsyncTCP task here, so none of the network event callbacks will
-  // execute until after _addClient returns.
+  // Called from a network callback of the request, so no other event of this
+  // connection can run until _addClient() returns, and none is lost in between.
+  client->_client = request->clientRelease();
+  // Not in the constructor: needs shared_from_this().
   client->_attach();
 
   // Run user connect callback before adding the client to the list.
@@ -357,10 +340,10 @@ void AsyncEventSource::_addClient(const AsyncEventSourceClientPtr &client, Async
     _connectcb(request, client);
   }
 
-  // connected() is false before a disconnect is reported, so either that
-  // report finds the client listed, or it is never listed.
+  // List the client unless its disconnect has been reported. One that is down
+  // but not yet reported is listed: the report is ours, and erases it.
   asyncsrv::lock_guard_type lock(_client_queue_lock);
-  if (client->connected()) {
+  if (client->_server) {
     _clients.emplace_back(client);
     _adjust_inflight_window();
   }
@@ -373,6 +356,7 @@ void AsyncEventSource::_handleDisconnect(AsyncEventSourceClient *client) {
     _disconnectcb(client->shared_from_this());
   }
   asyncsrv::lock_guard_type lock(_client_queue_lock);
+  client->_server = nullptr;  // reported: _addClient() must not list it
   for (auto i = _clients.begin(); i != _clients.end(); ++i) {
     if (i->get() == client) {
       _clients.erase(i);
@@ -383,20 +367,27 @@ void AsyncEventSource::_handleDisconnect(AsyncEventSourceClient *client) {
 }
 
 void AsyncEventSource::close() {
-  // Snapshot the list under the lock, close outside it: a synchronous
-  // _onDisconnect() inside c->close() erases list nodes, which would
-  // otherwise invalidate the loop iterator (and could deadlock).
-  std::vector<AsyncEventSourceClientPtr> live;
+  // This is called by the destructor, so it must not allocate as that could throw.
+  // Rotate through the list instead of copying it. Clients stay listed until they're
+  // reported, which erases them.  We must close outside the lock, as it may report
+  // on the calling task.
+  size_t remaining;
   {
     asyncsrv::lock_guard_type lock(_client_queue_lock);
-    for (const auto &c : _clients) {
-      live.push_back(c);
-    }
+    remaining = _clients.size();
   }
-  for (const auto &c : live) {
-    if (c->connected()) {
-      c->close();
+  while (remaining--) {
+    AsyncEventSourceClientPtr c;
+    {
+      asyncsrv::lock_guard_type lock(_client_queue_lock);
+      if (_clients.empty()) {
+        return;
+      }
+      c = _clients.front();
+      _clients.splice(_clients.end(), _clients, _clients.begin());
     }
+    // Unconditional: this also reports a disconnect that is still queued.
+    c->close();
   }
 }
 
@@ -506,19 +497,39 @@ void AsyncEventSourceResponse::_respond(AsyncWebServerRequest *request) {
     lastId = strtoul(request->getHeader(T_Last_Event_ID)->value().c_str(), nullptr, 10);
   }
   // Allocate the SSE client before committing anything to the connection, so
-  // an allocation failure can still be answered with 503 on the raw HTTP
-  // connection (after clientRelease() the request can no longer respond).
-  // The connection itself is adopted from the request inside _addClient().
-  AsyncEventSourceClientPtr client(new (std::nothrow) AsyncEventSourceClient(nullptr, _server, lastId));
-  if (!client) {
+  // an allocation failure can still be answered with 503.
+  _client.reset(new (std::nothrow) AsyncEventSourceClient(nullptr, _server, lastId));
+  if (!_client) {
     async_ws_log_e("Failed to allocate");
     _state = RESPONSE_FAILED;
     request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
     return;
   }
-  request->client()->write(out.c_str(), _headLength, ASYNC_WRITE_FLAG_COPY);
-  // Hold the request in scope for the connect callback to inspect
-  // (clientRelease() inside _addClient() drops the request's self-reference)
-  std::shared_ptr<AsyncWebServerRequest> reqLock = request->shared_from_this();
-  _server->_addClient(client, request);
+  // add(), not write(): ESPAsyncTCP's write() reports 0 if the flush fails,
+  // although the head is queued.
+  if (request->client()->add(out.c_str(), _headLength, ASYNC_WRITE_FLAG_COPY) < _headLength) {
+    // The head is not fully queued, so the stream cannot start.
+    async_ws_log_e("Failed to send the head");
+    _client.reset();
+    _state = RESPONSE_FAILED;
+    request->client()->close();
+    return;
+  }
+  request->client()->send();
+  // Not finished: the request would close the connection on the next ack.
+  _state = RESPONSE_WAIT_ACK;
+}
+
+size_t AsyncEventSourceResponse::_ack(AsyncWebServerRequest *request, size_t len, uint32_t time) {
+  (void)len;
+  (void)time;
+  // The request's ack and poll callbacks call this, so the connection changes
+  // hands in order with its own events. If it drops first, the request is told,
+  // and deletes this response with the unadopted client. The request's own
+  // callback pins it, and so this response, until we return.
+  if (_client) {
+    AsyncEventSourceClientPtr client = std::move(_client);
+    _server->_addClient(client, request);
+  }
+  return 0;
 }
