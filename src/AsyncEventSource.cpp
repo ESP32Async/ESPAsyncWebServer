@@ -383,17 +383,25 @@ void AsyncEventSource::_handleDisconnect(AsyncEventSourceClient *client) {
 }
 
 void AsyncEventSource::close() {
-  // Snapshot the list under the lock, close outside it: a synchronous
-  // _onDisconnect() inside c->close() erases list nodes, which would
-  // otherwise invalidate the loop iterator (and could deadlock).
-  std::vector<AsyncEventSourceClientPtr> live;
+  // This is called by the destructor, so it must not allocate as that could throw.
+  // Rotate through the list instead of copying it. Clients stay listed until they're
+  // reported, which erases them.  We must close outside the lock, as it may report
+  // on the calling task.
+  size_t remaining;
   {
     asyncsrv::lock_guard_type lock(_client_queue_lock);
-    for (const auto &c : _clients) {
-      live.push_back(c);
-    }
+    remaining = _clients.size();
   }
-  for (const auto &c : live) {
+  while (remaining--) {
+    AsyncEventSourceClientPtr c;
+    {
+      asyncsrv::lock_guard_type lock(_client_queue_lock);
+      if (_clients.empty()) {
+        return;
+      }
+      c = _clients.front();
+      _clients.splice(_clients.end(), _clients, _clients.begin());
+    }
     // Unconditional: this also reports a disconnect that is still queued.
     c->close();
   }
