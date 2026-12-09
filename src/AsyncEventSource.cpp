@@ -506,7 +506,17 @@ void AsyncEventSourceResponse::_respond(AsyncWebServerRequest *request) {
     request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
     return;
   }
-  request->client()->write(out.c_str(), _headLength, ASYNC_WRITE_FLAG_COPY);
+  // add(), not write(): ESPAsyncTCP's write() reports 0 if the flush fails,
+  // although the head is queued.
+  if (request->client()->add(out.c_str(), _headLength, ASYNC_WRITE_FLAG_COPY) < _headLength) {
+    // The head is not fully queued, so the stream cannot start.
+    async_ws_log_e("Failed to send the head");
+    _client.reset();
+    _state = RESPONSE_FAILED;
+    request->client()->close();
+    return;
+  }
+  request->client()->send();
   // Not finished: the request would close the connection on the next ack.
   _state = RESPONSE_WAIT_ACK;
 }
