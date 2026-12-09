@@ -214,7 +214,7 @@ void AsyncEventSourceClient::_onPoll() {
 }
 
 void AsyncEventSourceClient::_onTimeout(uint32_t time __attribute__((unused))) {
-  _client->close();
+  close();
 }
 
 void AsyncEventSourceClient::_onDisconnect() {
@@ -233,7 +233,11 @@ void AsyncEventSourceClient::_onDisconnect() {
 }
 
 void AsyncEventSourceClient::close() {
+#if defined(ESP8266) || defined(TARGET_RP2040) || defined(TARGET_RP2350) || defined(PICO_RP2040) || defined(PICO_RP2350)
+  _client->close(true);  // close() waits for a poll there, so reports later
+#else
   _client->close();
+#endif
 }
 
 void AsyncEventSourceClient::_detach() {
