@@ -74,7 +74,7 @@ private:
   friend class AsyncEventSource;
   friend class AsyncEventSourceResponse;
   AsyncClient *_client;
-  AsyncEventSource *_server;
+  AsyncEventSource *_server;  // null once the disconnect is reported, or the server is gone
   uint32_t _lastId{0};
   size_t _inflight{0};                    // num of unacknowledged bytes that has been written to socket buffer
   size_t _max_inflight{SSE_MAX_INFLIGH};  // max num of unacknowledged bytes that could be written to socket buffer
