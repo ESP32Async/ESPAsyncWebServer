@@ -152,10 +152,15 @@ void AsyncEventSourceClient::_attach() {
 }
 
 AsyncEventSourceClient::~AsyncEventSourceClient() {
-  // No disconnect is owed by now - the server holds a handle until one is
-  // reported, and _detach() closes - so ~AsyncClient reports nothing back here.
+  // The server holds a handle until the disconnect is reported, so one is owed
+  // only if the server was destroyed first. ~AsyncClient must not report it
+  // here: the callback would pin an expired object.
   // This often runs inside that disconnect callback, as its pin is released.
-  delete _client;
+  // _client is null if the connection was never adopted.
+  if (_client) {
+    _client->onDisconnect(nullptr, nullptr);
+    delete _client;
+  }
 }
 
 bool AsyncEventSourceClient::_queueMessage(AsyncEvent_SharedData_t &&msg) {
@@ -240,11 +245,6 @@ void AsyncEventSourceClient::close() {
 #endif
 }
 
-void AsyncEventSourceClient::_detach() {
-  _server = nullptr;
-  close();
-}
-
 bool AsyncEventSourceClient::send(const char *message, const char *event, uint32_t id, uint32_t reconnect) {
   if (!connected()) {
     return false;
@@ -308,18 +308,13 @@ void AsyncEventSourceClient::set_max_inflight_bytes(size_t value) {
 /*  AsyncEventSource  */
 
 AsyncEventSource::~AsyncEventSource() {
+  // Note this is not fully safe with AsyncTCP <=3.6 as it does not guarantee that closing a client
+  // will not be racing with a network callback that might also be closing the client.
   close();
-  // Detach any client whose handle an application may still hold: the server
-  // object is going away, so clients must not touch it anymore. New clients
-  // cannot appear past this point: the handler is removed from the server
-  // before destruction begins.
-  std::list<AsyncEventSourceClientPtr> leftovers;
-  {
-    asyncsrv::lock_guard_type lock(_client_queue_lock);
-    leftovers.splice(leftovers.end(), _clients);
-  }
-  for (const auto &c : leftovers) {
-    c->_detach();
+  // A report already under way must not reach this server.
+  asyncsrv::lock_guard_type lock(_client_queue_lock);
+  for (const auto &c : _clients) {
+    c->_server = nullptr;
   }
 }
 
