@@ -853,6 +853,87 @@ enum {
   PARSE_ERROR
 };
 
+// Reads the name and filename parameters of a multipart part's
+// Content-Disposition header line, e.g.
+//   Content-Disposition: form-data; name="file"; filename="a;b.bin"
+// Returns false if an allocation failed.
+bool AsyncWebServerRequest::_parseDispositionParams(const String &line) {
+  const char *p = line.c_str();
+  const char *end = p + line.length();
+
+  // skip the header name and the disposition type
+  while (p < end && *p != ';') {
+    p++;
+  }
+
+  while (p < end) {
+    p++;  // consume ';'
+    p = skip_ows(p, end);
+    const char *key = p;
+    while (p < end && *p != '=' && *p != ';') {
+      p++;
+    }
+    const size_t keyLen = (size_t)(rtrim_ows(key, p) - key);
+    if (p >= end || *p == ';') {
+      continue;  // parameter without a value
+    }
+    p++;  // consume '='
+    p = skip_ows(p, end);
+
+    String value;
+    if (p < end && *p == '"') {
+      p++;  // opening quote
+      while (p < end && *p != '"') {
+        // Browsers and curl send backslashes literally (e.g. a Windows path
+        // or a name ending in a backslash), while older clients escape quotes
+        // as \". So a backslash only escapes a quote that does not end the
+        // value, i.e. one that is not followed by OWS and ';' or the line end.
+        if (*p == '\\' && p + 1 < end && p[1] == '"') {
+          const char *after = skip_ows(p + 2, end);
+          if (after < end && *after != ';') {
+            p++;
+          }
+        }
+        if (!value.concat(*p)) {
+          return false;
+        }
+        p++;
+      }
+      if (p < end) {
+        p++;  // closing quote
+      }
+      while (p < end && *p != ';') {
+        p++;
+      }
+    } else {
+      const char *start = p;
+      while (p < end && *p != ';') {
+        p++;
+      }
+      const char *stop = rtrim_ows(start, p);
+      for (const char *c = start; c < stop; c++) {
+        if (!value.concat(*c)) {
+          return false;
+        }
+      }
+    }
+
+    if (keyLen == sizeof(T_name) - 1 && strncasecmp(key, T_name, keyLen) == 0) {
+      _itemName = value;
+      if (value.length() && !_itemName.length()) {
+        return false;
+      }
+    } else if (keyLen == sizeof(T_filename) - 1 && strncasecmp(key, T_filename, keyLen) == 0) {
+      _itemFilename = value;
+      if (value.length() && !_itemFilename.length()) {
+        return false;
+      }
+      _itemIsFile = true;
+    }
+  }
+  return true;
+}
+
 const char *AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool last) {
 #define itemWriteByte(b)                        \
   do {                                          \
@@ -919,25 +1000,12 @@ const char *AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool la
           _itemType = _temp.substring(14);
           _itemIsFile = true;
         } else if (_temp.length() > 19 && _temp.substring(0, 19).equalsIgnoreCase(T_Content_Disposition)) {
-          _temp = _temp.substring(_temp.indexOf(';') + 2);
-          while (_temp.indexOf(';') > 0) {
-            String name = _temp.substring(0, _temp.indexOf('='));
-            String nameVal = _temp.substring(_temp.indexOf('=') + 2, _temp.indexOf(';') - 1);
-            if (name == T_name) {
-              _itemName = nameVal;
-            } else if (name == T_filename) {
-              _itemFilename = nameVal;
-              _itemIsFile = true;
-            }
-            _temp = _temp.substring(_temp.indexOf(';') + 2);
-          }
-          String name = _temp.substring(0, _temp.indexOf('='));
-          String nameVal = _temp.substring(_temp.indexOf('=') + 2, _temp.length() - 1);
-          if (name == T_name) {
-            _itemName = nameVal;
-          } else if (name == T_filename) {
-            _itemFilename = nameVal;
-            _itemIsFile = true;
+          // Parameters are separated by ';' outside quoted strings, values
+          // are tokens or quoted strings (RFC 7578 §4.2, RFC 6266 §4.1).
+          // Browsers send ';' inside quoted filenames unescaped.
+          if (!_parseDispositionParams(_temp)) {
+            async_ws_log_e("Failed to allocate");
+            return asyncsrv::T_HTTP_503_HEAD;
           }
           // Add the parameters from the content-disposition header to the param list, flagged as POST and File,
           // so that they can be retrieved using getParam(name, isPost=true, isFile=true)
