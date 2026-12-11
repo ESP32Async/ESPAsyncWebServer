@@ -732,8 +732,8 @@ public:
   bool multipart() const {
     return _isMultipart;
   }
-  const String& itemName() const { 
-    return _itemName; 
+  const String &itemName() const {
+    return _itemName;
   }
   inline const char *methodToString() const {
     return asyncsrv::methodToString(_method);
