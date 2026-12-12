@@ -384,6 +384,17 @@ void AsyncWebServerRequest::_parseChunkedBytes(uint8_t *buf, size_t len) {
       // useful for very specialized purposes.
       size_t curLen = std::min(_chunkSize - _chunkOffset, len - i);
 
+      // When the client announced the body size (Content-Length or
+      // X-Expected-Entity-Length), handlers size their buffers from it (the
+      // `total` argument of handleBody).  The chunks must not deliver more
+      // than that, or the handler would write past the end of its buffer.
+      if (_contentLength && (curLen > _contentLength || _chunkStartIndex > _contentLength - curLen)) {
+        async_ws_log_d("Chunked body exceeds the announced length, aborting");
+        _chunkSize = 0;
+        sendRawResponse(asyncsrv::T_HTTP_400_HEAD);
+        return;
+      }
+
       // On the final zero-length chunk, _chunkSize - _chunkOffset
       // will be zero, so we will call handleBody with a zero size,
       // marking the end of the data stream.
