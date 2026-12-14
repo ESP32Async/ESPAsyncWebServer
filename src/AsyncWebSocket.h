@@ -172,6 +172,7 @@ public:
 
 class AsyncWebSocketClient {
 private:
+  friend class AsyncWebSocket;
   AsyncClient *_client;
   AsyncWebSocket *_server;
   uint32_t _clientId;
@@ -213,6 +214,13 @@ private:
 
   // Internal function to handle a frame from the client.  Header information is stored in _pinfo.
   bool _handleClientFrame(uint8_t *data, size_t datalen, bool last);
+
+  void _onAck(size_t len, uint32_t time);
+  void _onError(int8_t);
+  void _onPoll();
+  void _onTimeout(uint32_t time);
+  void _onDisconnect();
+  void _onData(void *pbuf, size_t plen);
 
 public:
   void *_tempObject;
@@ -322,14 +330,6 @@ public:
 
   bool canSend() const;
 
-  // system callbacks (do not call)
-  void _onAck(size_t len, uint32_t time);
-  void _onError(int8_t);
-  void _onPoll();
-  void _onTimeout(uint32_t time);
-  void _onDisconnect();
-  void _onData(void *pbuf, size_t plen);
-
 #ifdef ESP8266
   size_t printf_P(PGM_P formatP, ...) __attribute__((format(printf, 2, 3)));
   bool text(const __FlashStringHelper *message);
@@ -343,6 +343,8 @@ using AwsEventHandler = std::function<void(AsyncWebSocket *server, AsyncWebSocke
 // WebServer Handler implementation that plays the role of a socket server
 class AsyncWebSocket : public AsyncWebHandler {
 private:
+  friend class AsyncWebSocketClient;
+  friend class AsyncWebSocketResponse;
   String _url;
   std::list<AsyncWebSocketClient> _clients;
   uint32_t _cNextId;
@@ -350,6 +352,13 @@ private:
   AwsHandshakeHandler _handshakeHandler;
   bool _enabled;
   mutable asyncsrv::mutex_type _ws_clients_lock;
+
+  uint32_t _getNextId() {
+    return _cNextId++;
+  }
+  AsyncWebSocketClient *_newClient(AsyncWebServerRequest *request);
+  void _handleDisconnect(AsyncWebSocketClient *client);
+  void _handleEvent(AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len);
 
 public:
   typedef enum {
@@ -433,13 +442,6 @@ public:
     _handshakeHandler = handler;
   }
 
-  // system callbacks (do not call)
-  uint32_t _getNextId() {
-    return _cNextId++;
-  }
-  AsyncWebSocketClient *_newClient(AsyncWebServerRequest *request);
-  void _handleDisconnect(AsyncWebSocketClient *client);
-  void _handleEvent(AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len);
   bool canHandle(AsyncWebServerRequest *request) const final;
   void handleRequest(AsyncWebServerRequest *request) final;
 
@@ -455,14 +457,15 @@ public:
 // WebServer response to authenticate the socket and detach the tcp client from the web server request
 class AsyncWebSocketResponse : public AsyncWebServerResponse {
 private:
+  friend class AsyncWebSocket;
   String _content;
   AsyncWebSocket *_server;
   AsyncWebServerRequest *_request;
   // this call back will switch AsyncTCP client to WebSocket
   void _switchClient();
+  AsyncWebSocketResponse(const String &key, AsyncWebSocket *server);
 
 public:
-  AsyncWebSocketResponse(const String &key, AsyncWebSocket *server);
   void _respond(AsyncWebServerRequest *request) override;
   size_t _ack(AsyncWebServerRequest *request, size_t len, uint32_t time) override {
     return 0;
