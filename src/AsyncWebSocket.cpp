@@ -287,6 +287,9 @@ private:
   std::unique_ptr<uint8_t[]> _pbuffer;  // Payload buffer for torn control frames
 
   bool _queueControl(uint8_t opcode, const uint8_t *data = nullptr, size_t len = 0, bool mask = false);
+  // limited: the application's, refused once the control queue holds WS_MAX_QUEUED_MESSAGES, like
+  // a message.  An unlimited Pong answers a Ping.
+  bool _queueControl(AsyncWebSocketMessage &&message, bool limited = false);
   // Queues and runs; caller holds _queue_lock.  Returns what _runQueue() does.
   bool _pushControl(AsyncWebSocketMessage &&message);
   bool _queueMessage(AsyncWebSocketSharedBuffer buffer, uint8_t opcode = WS_TEXT, bool mask = false);
@@ -567,22 +570,30 @@ bool ClientStateImpl::canSend() const {
 }
 
 bool ClientStateImpl::_queueControl(uint8_t opcode, const uint8_t *data, size_t len, bool mask) {
-  asyncsrv::unique_lock_type lock(_queue_lock);
-
-  // Once AwaitingClose, only answers to Pings are queued: until the client's Close, which ends the
-  // parsing, its Pings still need them (RFC 6455 5.5.2)
-  const Phase phase = _phase.load(std::memory_order_relaxed);
-  if (phase != Phase::Open && !(opcode == WS_PONG && phase == Phase::AwaitingClose)) {
-    return false;
-  }
-
   if (!data) {
     len = 0;
   } else if (len > 125) {
     return false;  // more than a control frame can carry
   }
   AsyncWebSocketSharedBuffer buffer = len ? makeSharedBuffer(data, len) : AsyncWebSocketSharedBuffer{};
-  _pushControl(AsyncWebSocketMessage(std::move(buffer), opcode, len && mask));
+  return _queueControl(AsyncWebSocketMessage(std::move(buffer), opcode, len && mask));
+}
+
+bool ClientStateImpl::_queueControl(AsyncWebSocketMessage &&message, bool limited) {
+  asyncsrv::unique_lock_type lock(_queue_lock);
+
+  // Once AwaitingClose, only answers to Pings are queued: until the client's Close, which ends the
+  // parsing, its Pings still need them (RFC 6455 5.5.2)
+  const Phase phase = _phase.load(std::memory_order_relaxed);
+  const bool answer = !limited && message.opcode() == WS_PONG;
+  if (phase != Phase::Open && !(answer && phase == Phase::AwaitingClose)) {
+    return false;
+  }
+  if (limited && _controlQueue.size() >= WS_MAX_QUEUED_MESSAGES) {
+    return false;
+  }
+
+  _pushControl(std::move(message));
   return true;
 }
 
@@ -1109,7 +1120,14 @@ uint16_t AsyncWebSocketClient::keepAlivePeriod() {
 }
 
 bool AsyncWebSocketClient::message(AsyncWebSocketSharedBuffer buffer, uint8_t opcode, bool mask) {
-  return _state->_queueMessage(buffer, opcode, mask);
+  if (!buffer || buffer->empty()) {
+    return false;
+  }
+  // control frames may not be fragmented, so they must fit in one frame; close() sends Close
+  if ((opcode & 0x08) != 0) {
+    return (opcode & 0x0F) != WS_DISCONNECT && buffer->size() <= 125 && _state->_queueControl(AsyncWebSocketMessage(std::move(buffer), opcode, mask), true);
+  }
+  return _state->_queueMessage(std::move(buffer), opcode, mask);
 }
 
 bool AsyncWebSocketClient::queueIsFull() const {
