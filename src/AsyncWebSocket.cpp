@@ -744,6 +744,23 @@ void ClientStateImpl::_onData(void *pbuf, size_t plen) {
         _pinfo.index = 0;
         _pinfo.final = (data[0] & 0x80) != 0;
         _pinfo.opcode = data[0] & 0x0F;
+        {
+          const bool unfinished = _pinfo.message_opcode != WS_CONTINUATION;  // a message has more frames to come
+          bool fits;
+          if (_pinfo.opcode & 0x08) {
+            fits = _pinfo.final;  // a control frame stands alone
+          } else if (_pinfo.opcode == WS_CONTINUATION) {
+            fits = unfinished;
+          } else {
+            fits = !unfinished;  // a new message
+          }
+          if (!fits) {
+            async_ws_log_v("[%s][%" PRIu32 "] DATA fragmentation error: opcode: %" PRIu8 ", final: %" PRIu8, _url(), _clientId, _pinfo.opcode, _pinfo.final);
+            _pstate = AwsParseState::Error;
+            _fail(WS_CLOSE_PROTOCOL_ERROR);
+            return;
+          }
+        }
         _pstate = AwsParseState::Length;
         break;
       case AwsParseState::Length:
@@ -936,6 +953,9 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
       }
 
       _pinfo.num += 1;
+      if (_pinfo.final) {
+        _pinfo.message_opcode = WS_CONTINUATION;  // no message unfinished
+      }
     } else {  // control frame
       if (_pbuffer) {
         memcpy(_pbuffer.get() + _pinfo.index, data, datalen);
