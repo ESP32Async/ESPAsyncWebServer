@@ -747,7 +747,9 @@ void ClientStateImpl::_onData(void *pbuf, size_t plen) {
         {
           const bool unfinished = _pinfo.message_opcode != WS_CONTINUATION;  // a message has more frames to come
           bool fits;
-          if (_pinfo.opcode & 0x08) {
+          if ((data[0] & 0x70) || (_pinfo.opcode > WS_BINARY && _pinfo.opcode < WS_DISCONNECT) || _pinfo.opcode > WS_PONG) {
+            fits = false;  // reserved bits or opcode: no extension is negotiated
+          } else if (_pinfo.opcode & 0x08) {
             fits = _pinfo.final;  // a control frame stands alone
           } else if (_pinfo.opcode == WS_CONTINUATION) {
             fits = unfinished;
@@ -755,7 +757,7 @@ void ClientStateImpl::_onData(void *pbuf, size_t plen) {
             fits = !unfinished;  // a new message
           }
           if (!fits) {
-            async_ws_log_v("[%s][%" PRIu32 "] DATA fragmentation error: opcode: %" PRIu8 ", final: %" PRIu8, _url(), _clientId, _pinfo.opcode, _pinfo.final);
+            async_ws_log_v("[%s][%" PRIu32 "] DATA frame header error: %02" PRIx8, _url(), _clientId, data[0]);
             _pstate = AwsParseState::Error;
             _fail(WS_CLOSE_PROTOCOL_ERROR);
             return;
@@ -1016,11 +1018,6 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
             && _phase.load(std::memory_order_relaxed) == Phase::Open) {
           _deliverEvent(WS_EVT_PONG, NULL, data, datalen);
         }
-      } else {
-        async_ws_log_v("[%s][%" PRIu32 "] DATA unknown control frame: %" PRIu8, _url(), _clientId, _pinfo.opcode);
-        _pstate = AwsParseState::Error;
-        _fail(WS_CLOSE_PROTOCOL_ERROR);
-        return false;
       }
 
       _pbuffer.reset();  // free any control frame buffer
