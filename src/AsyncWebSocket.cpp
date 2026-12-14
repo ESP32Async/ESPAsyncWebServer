@@ -579,7 +579,7 @@ bool ClientStateImpl::_queueControl(uint8_t opcode, const uint8_t *data, size_t 
   if (!data) {
     len = 0;
   } else if (len > 125) {
-    len = 125;
+    return false;  // more than a control frame can carry
   }
   AsyncWebSocketSharedBuffer buffer = len ? makeSharedBuffer(data, len) : AsyncWebSocketSharedBuffer{};
   _pushControl(AsyncWebSocketMessage(std::move(buffer), opcode, len && mask));
