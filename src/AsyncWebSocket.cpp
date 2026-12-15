@@ -68,16 +68,20 @@ static AsyncWebSocketSharedBuffer makeSharedBuffer(const uint8_t *message, size_
 static AsyncWebSocketSharedBuffer formatMessage(int (*vformat)(char *, size_t, const char *, va_list), const char *format, va_list arg) {
   va_list measure;
   va_copy(measure, arg);
-  size_t len = vformat(nullptr, 0, format, measure);
+  const int measured = vformat(nullptr, 0, format, measure);  // negative on an encoding error
   va_end(measure);
 
-  if (len == 0) {
+  if (measured <= 0) {
     return nullptr;
   }
 
-  AsyncWebSocketSharedBuffer buffer = makeSharedBuffer(nullptr, len + 1);
-  len = vformat(reinterpret_cast<char *>(buffer->data()), len + 1, format, arg);
-  buffer->resize(len);  // without the terminator
+  const size_t capacity = size_t(measured) + 1;  // in size_t: measured may be INT_MAX
+  AsyncWebSocketSharedBuffer buffer = makeSharedBuffer(nullptr, capacity);
+  const int written = vformat(reinterpret_cast<char *>(buffer->data()), capacity, format, arg);
+  if (written < 0 || written > measured) {
+    return nullptr;
+  }
+  buffer->resize(written);  // without the terminator
   return buffer;
 }
 
