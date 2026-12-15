@@ -1520,8 +1520,14 @@ void AsyncWebSocket::cleanupClients(uint16_t maxClients) {
     asyncsrv::lock_guard_type lock(_ws_clients_lock);
     const size_t c = count();
     if (c > maxClients) {
-      async_ws_log_v("[%s] CLEANUP %" PRIu32 " (%u/%" PRIu16 ")", _url.c_str(), _clients.front().id(), c, maxClients);
-      oldest = _clients.front()._state;
+      // The oldest connected: an older one may be closing already
+      const auto i = std::find_if(_clients.begin(), _clients.end(), [](const AsyncWebSocketClient &client) {
+        return client.status() == WS_CONNECTED;
+      });
+      if (i != _clients.end()) {  // a disconnect on another task can change status() meanwhile
+        async_ws_log_v("[%s] CLEANUP %" PRIu32 " (%u/%" PRIu16 ")", _url.c_str(), i->id(), c, maxClients);
+        oldest = i->_state;
+      }
     }
   }
   if (oldest) {
