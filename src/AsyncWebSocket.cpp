@@ -1436,7 +1436,7 @@ size_t AsyncWebSocket::count() const {
   });
 }
 
-AsyncWebSocketClient *AsyncWebSocket::client(uint32_t id) {
+AsyncWebSocketClientPtr AsyncWebSocket::client(uint32_t id) {
   asyncsrv::lock_guard_type lock(_ws_clients_lock);
   const auto iter = std::find_if(_clients.begin(), _clients.end(), [id](const AsyncWebSocketClient &c) {
     return c.id() == id && c.status() == WS_CONNECTED;
@@ -1445,12 +1445,11 @@ AsyncWebSocketClient *AsyncWebSocket::client(uint32_t id) {
     return nullptr;
   }
 
-  return &(*iter);
+  return AsyncWebSocketClientPtr(*iter);
 }
 
 void AsyncWebSocket::close(uint32_t id, uint16_t code, const char *message) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
-  if (AsyncWebSocketClient *c = client(id)) {
+  if (AsyncWebSocketClientPtr c = client(id)) {
     c->close(code, message);
   }
 }
@@ -1479,8 +1478,7 @@ void AsyncWebSocket::cleanupClients(uint16_t maxClients) {
 }
 
 bool AsyncWebSocket::ping(uint32_t id, const uint8_t *data, size_t len) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
-  AsyncWebSocketClient *c = client(id);
+  AsyncWebSocketClientPtr c = client(id);
   return c && c->ping(data, len);
 }
 
@@ -1498,8 +1496,7 @@ AsyncWebSocket::SendStatus AsyncWebSocket::pingAll(const uint8_t *data, size_t l
 }
 
 bool AsyncWebSocket::text(uint32_t id, const uint8_t *message, size_t len) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
-  AsyncWebSocketClient *c = client(id);
+  AsyncWebSocketClientPtr c = client(id);
   return c && c->text(makeSharedBuffer(message, len));
 }
 bool AsyncWebSocket::text(uint32_t id, const char *message, size_t len) {
@@ -1545,8 +1542,7 @@ bool AsyncWebSocket::text(uint32_t id, AsyncWebSocketMessageBuffer *buffer) {
   return enqueued;
 }
 bool AsyncWebSocket::text(uint32_t id, AsyncWebSocketSharedBuffer buffer) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
-  AsyncWebSocketClient *c = client(id);
+  AsyncWebSocketClientPtr c = client(id);
   return c && c->text(buffer);
 }
 
@@ -1608,8 +1604,7 @@ AsyncWebSocket::SendStatus AsyncWebSocket::textAll(AsyncWebSocketSharedBuffer bu
 }
 
 bool AsyncWebSocket::binary(uint32_t id, const uint8_t *message, size_t len) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
-  AsyncWebSocketClient *c = client(id);
+  AsyncWebSocketClientPtr c = client(id);
   return c && c->binary(makeSharedBuffer(message, len));
 }
 bool AsyncWebSocket::binary(uint32_t id, const char *message, size_t len) {
@@ -1645,8 +1640,7 @@ bool AsyncWebSocket::binary(uint32_t id, AsyncWebSocketMessageBuffer *buffer) {
   return enqueued;
 }
 bool AsyncWebSocket::binary(uint32_t id, AsyncWebSocketSharedBuffer buffer) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
-  AsyncWebSocketClient *c = client(id);
+  AsyncWebSocketClientPtr c = client(id);
   return c && c->binary(buffer);
 }
 
@@ -1699,8 +1693,7 @@ AsyncWebSocket::SendStatus AsyncWebSocket::binaryAll(AsyncWebSocketSharedBuffer 
 }
 
 size_t AsyncWebSocket::printf(uint32_t id, const char *format, ...) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
-  AsyncWebSocketClient *c = client(id);
+  AsyncWebSocketClientPtr c = client(id);
   if (c) {
     va_list arg;
     va_start(arg, format);
@@ -1736,8 +1729,7 @@ size_t AsyncWebSocket::printfAll(const char *format, ...) {
 
 #ifdef ESP8266
 size_t AsyncWebSocket::printf_P(uint32_t id, PGM_P formatP, ...) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
-  AsyncWebSocketClient *c = client(id);
+  AsyncWebSocketClientPtr c = client(id);
   if (c != NULL) {
     va_list arg;
     va_start(arg, formatP);

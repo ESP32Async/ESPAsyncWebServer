@@ -33,8 +33,10 @@
 
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <list>
 #include <memory>
+#include <new>
 
 #if defined(ESP8266) || defined(TARGET_RP2040) || defined(TARGET_RP2350) || defined(PICO_RP2040) || defined(PICO_RP2350)
 #include <Hash.h>
@@ -180,6 +182,7 @@ class AsyncWebSocketClientState;
 class AsyncWebSocketClient {
 private:
   friend class AsyncWebSocket;
+  friend class AsyncWebSocketClientPtr;
   std::shared_ptr<AsyncWebSocketClientState> _state;
 
 public:
@@ -289,6 +292,91 @@ public:
 #endif
 };
 
+// AsyncWebSocket::client(id) must return a reference that keeps its client in scope while it is
+// held, so that no call through it can use a freed client.  AsyncWebSocketClient itself is
+// such a handle, i.e. a shared_ptr to the client state, but the original client(id) API
+// returned an AsyncWebSocketClient *.  This class shims that interface: it wraps a copy of
+// the AsyncWebSocketClient, storing it internally, and provides a pointer-like facade that
+// works as close as possible to a drop-in replacement.
+// Note this does not decay to an AsyncWebSocketClient *, as that would release the reference;
+// so user code that explicitly named that type will need to update.
+class AsyncWebSocketClientPtr {
+public:
+  AsyncWebSocketClientPtr() {}
+  explicit AsyncWebSocketClientPtr(const AsyncWebSocketClient &client) : _client(new(_storage) AsyncWebSocketClient(client)) {}
+  // From a pointer to a client, such as a callback's, or none
+  AsyncWebSocketClientPtr(const AsyncWebSocketClient *client) : _client(client ? new(_storage) AsyncWebSocketClient(*client) : nullptr) {}
+  AsyncWebSocketClientPtr(const AsyncWebSocketClientPtr &other) : _client(other._client ? new(_storage) AsyncWebSocketClient(*other) : nullptr) {}
+  AsyncWebSocketClientPtr &operator=(const AsyncWebSocketClientPtr &other) {
+    if (this != &other) {
+      reset();
+      if (other._client) {
+        _client = new (_storage) AsyncWebSocketClient(*other);
+      }
+    }
+    return *this;
+  }
+  ~AsyncWebSocketClientPtr() {
+    reset();
+  }
+
+  AsyncWebSocketClient *operator->() const {
+    return _client;
+  }
+  AsyncWebSocketClient &operator*() const {
+    return *_client;
+  }
+  explicit operator bool() const {
+    return _client;
+  }
+
+  // Two compare equal when they hold the same client, as its pointers did.  A pointer to a client,
+  // or a null pointer, converts for the comparison.
+  friend bool operator==(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return a.key() == b.key();
+  }
+  friend bool operator!=(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return a.key() != b.key();
+  }
+  friend bool operator<(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return std::less<const void *>()(a.key(), b.key());
+  }
+  friend bool operator>(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return b < a;
+  }
+  friend bool operator<=(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return !(b < a);
+  }
+  friend bool operator>=(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return !(a < b);
+  }
+
+private:
+  friend struct std::hash<AsyncWebSocketClientPtr>;
+
+  // The same for every copy of a client, and distinct between clients
+  const void *key() const {
+    return _client ? _client->_state.get() : nullptr;
+  }
+  void reset() {
+    if (_client) {
+      _client->~AsyncWebSocketClient();
+      _client = nullptr;
+    }
+  }
+
+  alignas(AsyncWebSocketClient) unsigned char _storage[sizeof(AsyncWebSocketClient)];
+  AsyncWebSocketClient *_client = nullptr;  // in _storage, or null for none
+};
+
+namespace std {
+template<> struct hash<AsyncWebSocketClientPtr> {
+  size_t operator()(const AsyncWebSocketClientPtr &client) const noexcept {
+    return hash<const void *>()(client.key());
+  }
+};
+}  // namespace std
+
 using AwsHandshakeHandler = std::function<bool(AsyncWebServerRequest *request)>;
 using AwsEventHandler = std::function<void(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len)>;
 
@@ -353,7 +441,8 @@ public:
   bool availableForWrite(uint32_t id);
 
   size_t count() const;
-  AsyncWebSocketClient *client(uint32_t id);
+  // The client with this id, if it is connected
+  AsyncWebSocketClientPtr client(uint32_t id);
   bool hasClient(uint32_t id) {
     return client(id) != nullptr;
   }
