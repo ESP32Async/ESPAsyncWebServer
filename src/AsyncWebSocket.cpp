@@ -482,6 +482,7 @@ bool ClientStateImpl::_runQueue() {
       _controlQueue.pop_front();
       if (opcode == WS_DISCONNECT) {
         async_ws_log_v("[%s][%" PRIu32 "] DISCONNECT SENT", _url(), _clientId);
+        _dropOutput();  // nothing may follow a Close frame, even where close() waits for a poll
         closeNow = true;
         break;
       }
