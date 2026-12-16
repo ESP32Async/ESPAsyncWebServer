@@ -85,6 +85,11 @@ static AsyncWebSocketSharedBuffer formatMessage(int (*vformat)(char *, size_t, c
   return buffer;
 }
 
+// Whether a Close frame may carry this status code (RFC 6455 7.4)
+static bool closeCodeValid(uint16_t code) {
+  return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
+}
+
 static size_t webSocketSendFrameWindow(AsyncClient *client) {
   if (!client || !client->canSend()) {
     return 0;
@@ -939,6 +944,13 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
         async_ws_log_v("[%s][%" PRIu32 "] DATA WS_DISCONNECT", _url(), _clientId);
 
         _pstate = AwsParseState::Error;  // terminal state: ignore any further data before the disconnect completes
+        // The answer carries the status code alone, or 1002 for a body too short for one or a code
+        // that may not be sent
+        uint8_t code[2] = {WS_CLOSE_PROTOCOL_ERROR >> 8, WS_CLOSE_PROTOCOL_ERROR & 0xFF};
+        if (datalen >= 2 && closeCodeValid((uint16_t)(data[0] << 8) + data[1])) {
+          code[0] = data[0];
+          code[1] = data[1];
+        }
         // Ours answers, unless we closed first: then this is the answer to ours.  Either way no
         // answer is wanted now.
         bool answer = false;
@@ -950,7 +962,7 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
             answer = true;
             _phase.store(Phase::Closing, std::memory_order_relaxed);
             _client->ackLater();
-            closeNow = _pushControl(AsyncWebSocketMessage(datalen ? makeSharedBuffer(data, datalen) : AsyncWebSocketSharedBuffer{}, WS_DISCONNECT));
+            closeNow = _pushControl(AsyncWebSocketMessage(datalen ? makeSharedBuffer(code, 2) : AsyncWebSocketSharedBuffer{}, WS_DISCONNECT));
           } else if (phase == Phase::AwaitingClose) {
             _phase.store(Phase::Closing, std::memory_order_relaxed);
             closeNow = !_closeQueued();
