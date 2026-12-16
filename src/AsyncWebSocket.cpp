@@ -666,6 +666,9 @@ void ClientStateImpl::_startClosing(Phase to, uint16_t code, const char *message
     size_t mlen = message ? strlen(message) : 0;
     if (mlen > 123) {
       mlen = 123;
+      while (mlen && (message[mlen] & 0xC0) == 0x80) {
+        --mlen;  // not through a UTF-8 character
+      }
     }
     len = 2 + mlen;
     body.reset(new (std::nothrow) uint8_t[len]);
