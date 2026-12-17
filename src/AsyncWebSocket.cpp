@@ -286,7 +286,7 @@ private:
   AwsFrameInfo _pinfo;
   std::unique_ptr<uint8_t[]> _pbuffer;  // Payload buffer for torn control frames
 
-  bool _queueControl(uint8_t opcode, const uint8_t *data = nullptr, size_t len = 0, bool mask = false);
+  bool _queueControl(uint8_t opcode, const uint8_t *data = nullptr, size_t len = 0, bool limited = false);
   // limited: the application's, refused once the control queue holds WS_MAX_QUEUED_MESSAGES, like
   // a message.  An unlimited Pong answers a Ping.
   bool _queueControl(AsyncWebSocketMessage &&message, bool limited = false);
@@ -569,14 +569,14 @@ bool ClientStateImpl::canSend() const {
   return (_messageQueue.size() < WS_MAX_QUEUED_MESSAGES) && (_phase.load(std::memory_order_relaxed) == Phase::Open);
 }
 
-bool ClientStateImpl::_queueControl(uint8_t opcode, const uint8_t *data, size_t len, bool mask) {
+bool ClientStateImpl::_queueControl(uint8_t opcode, const uint8_t *data, size_t len, bool limited) {
   if (!data) {
     len = 0;
   } else if (len > 125) {
     return false;  // more than a control frame can carry
   }
   AsyncWebSocketSharedBuffer buffer = len ? makeSharedBuffer(data, len) : AsyncWebSocketSharedBuffer{};
-  return _queueControl(AsyncWebSocketMessage(std::move(buffer), opcode, len && mask));
+  return _queueControl(AsyncWebSocketMessage(std::move(buffer), opcode), limited);
 }
 
 bool ClientStateImpl::_queueControl(AsyncWebSocketMessage &&message, bool limited) {
@@ -591,6 +591,12 @@ bool ClientStateImpl::_queueControl(AsyncWebSocketMessage &&message, bool limite
   }
   if (limited && _controlQueue.size() >= WS_MAX_QUEUED_MESSAGES) {
     return false;
+  }
+  // An answer to a Ping replaces one not yet started: only the latest Ping needs an answer
+  // (RFC 6455 5.5.3), so a client cannot fill the queue with Pings
+  if (answer && !_controlQueue.empty() && _controlQueue.back().opcode() == WS_PONG && !(_controlQueue.size() == 1 && _sendingControl && _frameSent)) {
+    _controlQueue.back() = std::move(message);
+    return true;
   }
 
   _pushControl(std::move(message));
@@ -697,7 +703,7 @@ void ClientStateImpl::_startClosing(Phase to, uint16_t code, const char *message
 }
 
 bool ClientStateImpl::ping(const uint8_t *data, size_t len) {
-  return _queueControl(WS_PING, data, len);
+  return _queueControl(WS_PING, data, len, true);
 }
 
 void ClientStateImpl::_onError(int8_t err) {
