@@ -194,13 +194,19 @@ bool AsyncWebSocketMessageBuffer::reserve(size_t size) {
 // run on the connection's task.  Sends, close(), ping() and the queries run on any task.
 //
 // Phases.  A client only moves forward:
-//   Open -> Closing -> Ended -> Reported, skipping any but Reported.
-//   Open      sends and events
-//   Closing   nothing more is queued, and no events are delivered.  The connection closes as soon
-//             as no Close of ours is left in the queue: at once, or when _runQueue() commits it.
-//   Ended     the connection is gone; WS_EVT_DISCONNECT is not yet delivered
-//   Reported  delivered: the callbacks do nothing, and server() is null
-// status() shows Closing as WS_DISCONNECTING, Ended and Reported as WS_DISCONNECTED.
+//   Open -> AwaitingClose -> Closing -> Ended -> Reported, skipping any but Reported.
+//   Open           sends and events
+//   AwaitingClose  our Close is queued or out, and the client has AWSC_CLOSE_TIMEOUT to answer it
+//                  (RFC 6455 7.1.1).  Its frames are still parsed, so that its Pings are
+//                  answered, but no events are delivered.
+//   Closing        no answer is wanted: we answered the client's Close, failed the connection, or
+//                  gave up on it.  Nothing more is queued.  The connection closes as soon as no
+//                  Close of ours is left in the queue: at once, or when _runQueue() commits it,
+//                  or AWSC_CLOSE_TIMEOUT after closing began, if it cannot go out.
+//   Ended          the connection is gone; WS_EVT_DISCONNECT is not yet delivered
+//   Reported       delivered: the callbacks do nothing, and server() is null
+// status() shows AwaitingClose and Closing as WS_DISCONNECTING, Ended and Reported as
+// WS_DISCONNECTED.
 //
 // Locks.  _ws_clients_lock guards _clients and _inService, and is held for the change to Ended,
 // so exactly one path delivers the disconnect.  Each client's _queue_lock guards its queues and
@@ -219,6 +225,7 @@ private:
   friend class ::AsyncWebSocketClient;
   enum class Phase : uint8_t {
     Open,
+    AwaitingClose,
     Closing,
     Ended,
     Reported
@@ -234,7 +241,7 @@ private:
   std::atomic<Phase> _phase;
   void *_tempObject{nullptr};
 
-  uint32_t _lastMessageTime;
+  std::atomic<uint32_t> _lastMessageTime;  // last activity; once closing, when closing began
   uint32_t _keepAlivePeriod;
   mutable asyncsrv::mutex_type _queue_lock;
   std::deque<AsyncWebSocketMessage> _controlQueue;
@@ -261,8 +268,8 @@ private:
   // Queues and runs; caller holds _queue_lock.  Returns what _runQueue() does.
   bool _pushControl(AsyncWebSocketMessage &&message);
   bool _queueMessage(AsyncWebSocketSharedBuffer buffer, uint8_t opcode = WS_TEXT, bool mask = false);
-  // Caller holds _queue_lock.  Returns true if it committed our Close: the caller then closes the
-  // connection, once it has released the lock.
+  // Caller holds _queue_lock.  Returns true if it committed our Close while Closing: the caller
+  // then closes the connection, once it has released the lock.
   bool _runQueue();
 
   // this function is called when a text message is received, in order to copy the buffer and place a null terminator at the end of the buffer for easier handling of text messages.
@@ -293,6 +300,13 @@ private:
   void _closeNow();
   // Drops all queued output, and the frame in flight.  Caller holds _queue_lock.
   void _dropOutput();
+  // Whether a Close of ours is still queued.  Caller holds _queue_lock.
+  bool _closeQueued() const;
+  // From Open, moves to `to` and queues our Close; from AwaitingClose, a move to Closing.  Closes
+  // the connection if that leaves it Closing with no Close of ours queued.
+  void _startClosing(Phase to, uint16_t code, const char *message);
+  // Fails the connection (RFC 6455 7.1.7): sends our Close, and wants no answer
+  void _fail(uint16_t code);
 
   bool queueIsFull() const;
   size_t queueLen() const;
@@ -321,6 +335,7 @@ public:
 
 const char *AWSC_PING_PAYLOAD = "ESPAsyncWebServer-PING";
 const size_t AWSC_PING_PAYLOAD_LEN = 22;
+constexpr uint32_t AWSC_CLOSE_TIMEOUT = 2000;  // ms a client has to answer our Close
 
 ClientStateImpl::ClientStateImpl(AsyncClient *client, AsyncWebSocket *server, uint32_t id)
   : _client(client), _server(server), _listed(nullptr), _clientId(id), _phase(Phase::Open), _lastMessageTime(millis()), _keepAlivePeriod(0),
@@ -383,9 +398,17 @@ AwsClientStatus ClientStateImpl::status() const {
   return phase < Phase::Ended ? WS_DISCONNECTING : WS_DISCONNECTED;
 }
 
+bool ClientStateImpl::_closeQueued() const {
+  return std::any_of(_controlQueue.begin(), _controlQueue.end(), [](const AsyncWebSocketMessage &m) {
+    return m.opcode() == WS_DISCONNECT;
+  });
+}
+
 void ClientStateImpl::_onAck(size_t len, uint32_t time) {
   (void)time;
-  _lastMessageTime = millis();
+  if (_phase.load(std::memory_order_relaxed) == Phase::Open) {
+    _lastMessageTime.store(millis(), std::memory_order_relaxed);
+  }
 
   asyncsrv::unique_lock_type lock(_queue_lock);
 
@@ -406,10 +429,12 @@ void ClientStateImpl::_onPoll() {
   if (_client->canSend() && (!_controlQueue.empty() || !_messageQueue.empty())) {
     closeNow = _runQueue();
   }
-  if (closeNow) {
+  const uint32_t idle = millis() - _lastMessageTime.load(std::memory_order_relaxed);
+  const Phase phase = _phase.load(std::memory_order_relaxed);
+  if (closeNow || ((phase == Phase::AwaitingClose || phase == Phase::Closing) && idle >= AWSC_CLOSE_TIMEOUT)) {
     lock.unlock();
-    _client->close();
-  } else if (_keepAlivePeriod > 0 && (millis() - _lastMessageTime) >= _keepAlivePeriod && _controlQueue.empty() && _messageQueue.empty()) {
+    _client->close();  // our Close is out and wants no answer, or the close has taken too long
+  } else if (phase == Phase::Open && _keepAlivePeriod > 0 && idle >= _keepAlivePeriod && _controlQueue.empty() && _messageQueue.empty()) {
     lock.unlock();
     ping((uint8_t *)AWSC_PING_PAYLOAD, AWSC_PING_PAYLOAD_LEN);
   }
@@ -482,9 +507,12 @@ bool ClientStateImpl::_runQueue() {
       _controlQueue.pop_front();
       if (opcode == WS_DISCONNECT) {
         async_ws_log_v("[%s][%" PRIu32 "] DISCONNECT SENT", _url(), _clientId);
-        _dropOutput();  // nothing may follow a Close frame, even where close() waits for a poll
-        closeNow = true;
-        break;
+        // No message may follow a Close frame; answers to Pings, queued after it, still go out
+        _messageQueue.clear();
+        _sent = 0;
+        // AwaitingClose keeps the connection open for the client's Close: closed first, it would
+        // answer that with a reset, which can cost the client what it has not yet read
+        closeNow = _phase.load(std::memory_order_relaxed) == Phase::Closing;
       }
     } else {
       _sent += framePayloadLen;
@@ -519,7 +547,10 @@ bool ClientStateImpl::canSend() const {
 bool ClientStateImpl::_queueControl(uint8_t opcode, const uint8_t *data, size_t len, bool mask) {
   asyncsrv::unique_lock_type lock(_queue_lock);
 
-  if (_phase.load(std::memory_order_relaxed) != Phase::Open) {
+  // Once AwaitingClose, only answers to Pings are queued: until the client's Close, which ends the
+  // parsing, its Pings still need them (RFC 6455 5.5.2)
+  const Phase phase = _phase.load(std::memory_order_relaxed);
+  if (phase != Phase::Open && !(opcode == WS_PONG && phase == Phase::AwaitingClose)) {
     return false;
   }
 
@@ -576,6 +607,14 @@ bool ClientStateImpl::_queueMessage(AsyncWebSocketSharedBuffer buffer, uint8_t o
 }
 
 void ClientStateImpl::close(uint16_t code, const char *message) {
+  _startClosing(Phase::AwaitingClose, code, message);
+}
+
+void ClientStateImpl::_fail(uint16_t code) {
+  _startClosing(Phase::Closing, code, nullptr);
+}
+
+void ClientStateImpl::_startClosing(Phase to, uint16_t code, const char *message) {
   size_t len = 0;
   std::unique_ptr<uint8_t[]> body;
   if (code) {
@@ -594,22 +633,30 @@ void ClientStateImpl::close(uint16_t code, const char *message) {
     }
   }
 
-  // The phase changes and the Close is queued under one lock, so that only one Close is queued
+  // The phase changes and the Close is queued under one lock: Closing with no Close of ours
+  // queued means it has gone out
   bool closeNow;
   {
     asyncsrv::unique_lock_type lock(_queue_lock);
-    if (_phase.load(std::memory_order_relaxed) != Phase::Open) {
+    const Phase phase = _phase.load(std::memory_order_relaxed);
+    if (phase == Phase::Open) {
+      if (code && !body) {
+        _phase.store(Phase::Closing, std::memory_order_relaxed);
+        async_ws_log_e("Failed to allocate");
+        lock.unlock();
+        _client->abort();
+        return;
+      }
+      _phase.store(to, std::memory_order_relaxed);
+      _lastMessageTime.store(millis(), std::memory_order_relaxed);
+      async_ws_log_w("[%s][%" PRIu32 "] CLOSE", _url(), _clientId);
+      closeNow = _pushControl(AsyncWebSocketMessage(len ? makeSharedBuffer(body.get(), len) : AsyncWebSocketSharedBuffer{}, WS_DISCONNECT));
+    } else if (phase == Phase::AwaitingClose && to == Phase::Closing) {
+      _phase.store(Phase::Closing, std::memory_order_relaxed);
+      closeNow = !_closeQueued();
+    } else {
       return;
     }
-    _phase.store(Phase::Closing, std::memory_order_relaxed);
-    async_ws_log_w("[%s][%" PRIu32 "] CLOSE", _url(), _clientId);
-    if (code && !body) {
-      async_ws_log_e("Failed to allocate");
-      lock.unlock();
-      _client->abort();
-      return;
-    }
-    closeNow = _pushControl(AsyncWebSocketMessage(len ? makeSharedBuffer(body.get(), len) : AsyncWebSocketSharedBuffer{}, WS_DISCONNECT));
   }
   if (closeNow) {
     _client->close();
@@ -630,7 +677,9 @@ void ClientStateImpl::_onTimeout(uint32_t time) {
 }
 
 void ClientStateImpl::_onData(void *pbuf, size_t plen) {
-  _lastMessageTime = millis();
+  if (_phase.load(std::memory_order_relaxed) == Phase::Open) {
+    _lastMessageTime.store(millis(), std::memory_order_relaxed);
+  }
   uint8_t *data = (uint8_t *)pbuf;
 
   while (plen > 0) {
@@ -659,7 +708,7 @@ void ClientStateImpl::_onData(void *pbuf, size_t plen) {
             "[%s][%" PRIu32 "] DATA control frame length error: opcode: %" PRIu8 ", len: %" PRIu64 "\n", _url(), _clientId, _pinfo.opcode, _pinfo.len
           );
           _pstate = AwsParseState::Error;
-          close(WS_CLOSE_PROTOCOL_ERROR);
+          _fail(WS_CLOSE_PROTOCOL_ERROR);
           return;  // Abort processing this frame
         }
         // Select length type
@@ -818,7 +867,7 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
           if (!pbuf) {
             async_ws_log_e("[%s][%" PRIu32 "] DATA failed to allocate buffer for control frame", _url(), _clientId);
             _pstate = AwsParseState::Error;
-            close(WS_CLOSE_INTERNAL_ERROR);
+            _fail(WS_CLOSE_INTERNAL_ERROR);
             return false;
           }
           _pbuffer.reset(pbuf);
@@ -850,16 +899,21 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
         async_ws_log_v("[%s][%" PRIu32 "] DATA WS_DISCONNECT", _url(), _clientId);
 
         _pstate = AwsParseState::Error;  // terminal state: ignore any further data before the disconnect completes
-        // Ours answers, unless we closed first: then this is the answer to ours
+        // Ours answers, unless we closed first: then this is the answer to ours.  Either way no
+        // answer is wanted now.
         bool answer = false;
         bool closeNow = false;
         {
           asyncsrv::lock_guard_type lock(_queue_lock);
-          if (_phase.load(std::memory_order_relaxed) == Phase::Open) {
+          const Phase phase = _phase.load(std::memory_order_relaxed);
+          if (phase == Phase::Open) {
             answer = true;
             _phase.store(Phase::Closing, std::memory_order_relaxed);
             _client->ackLater();
             closeNow = _pushControl(AsyncWebSocketMessage(datalen ? makeSharedBuffer(data, datalen) : AsyncWebSocketSharedBuffer{}, WS_DISCONNECT));
+          } else if (phase == Phase::AwaitingClose) {
+            _phase.store(Phase::Closing, std::memory_order_relaxed);
+            closeNow = !_closeQueued();
           }
         }
         // Pass up the close frame error information, after the answer so that a close() from the
@@ -890,7 +944,7 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
       } else {
         async_ws_log_v("[%s][%" PRIu32 "] DATA unknown control frame: %" PRIu8, _url(), _clientId, _pinfo.opcode);
         _pstate = AwsParseState::Error;
-        close(WS_CLOSE_PROTOCOL_ERROR);
+        _fail(WS_CLOSE_PROTOCOL_ERROR);
         return false;
       }
 
@@ -903,7 +957,7 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
     );
 
     _pstate = AwsParseState::Error;
-    close(WS_CLOSE_PROTOCOL_ERROR);
+    _fail(WS_CLOSE_PROTOCOL_ERROR);
     return false;
   }
 
@@ -1415,19 +1469,16 @@ std::list<AsyncWebSocketClient> AsyncWebSocket::getClients() const {
 bool AsyncWebSocket::availableForWriteAll() {
   asyncsrv::lock_guard_type lock(_ws_clients_lock);
   return std::none_of(std::begin(_clients), std::end(_clients), [](const AsyncWebSocketClient &c) {
-    return c.queueIsFull();
+    return c.status() == WS_CONNECTED && c.queueIsFull();
   });
 }
 
 bool AsyncWebSocket::availableForWrite(uint32_t id) {
   asyncsrv::lock_guard_type lock(_ws_clients_lock);
   const auto iter = std::find_if(std::begin(_clients), std::end(_clients), [id](const AsyncWebSocketClient &c) {
-    return c.id() == id;
+    return c.id() == id && c.status() == WS_CONNECTED;
   });
-  if (iter == std::end(_clients)) {
-    return true;
-  }
-  return !iter->queueIsFull();
+  return iter == std::end(_clients) || !iter->queueIsFull();
 }
 
 size_t AsyncWebSocket::count() const {
@@ -1487,7 +1538,10 @@ AsyncWebSocket::SendStatus AsyncWebSocket::pingAll(const uint8_t *data, size_t l
   size_t hit = 0;
   size_t miss = 0;
   _forEachClient([&hit, &miss, data, len](AsyncWebSocketClient &c) {
-    if (c.status() == WS_CONNECTED && c.ping(data, len)) {
+    if (c.status() != WS_CONNECTED) {
+      return;
+    }
+    if (c.ping(data, len)) {
       hit++;
     } else {
       miss++;
@@ -1595,7 +1649,10 @@ AsyncWebSocket::SendStatus AsyncWebSocket::textAll(AsyncWebSocketSharedBuffer bu
   size_t hit = 0;
   size_t miss = 0;
   _forEachClient([&hit, &miss, &buffer](AsyncWebSocketClient &c) {
-    if (c.status() == WS_CONNECTED && c.text(buffer)) {
+    if (c.status() != WS_CONNECTED) {
+      return;
+    }
+    if (c.text(buffer)) {
       hit++;
     } else {
       miss++;
@@ -1684,7 +1741,10 @@ AsyncWebSocket::SendStatus AsyncWebSocket::binaryAll(AsyncWebSocketSharedBuffer 
   size_t hit = 0;
   size_t miss = 0;
   _forEachClient([&hit, &miss, &buffer](AsyncWebSocketClient &c) {
-    if (c.status() == WS_CONNECTED && c.binary(buffer)) {
+    if (c.status() != WS_CONNECTED) {
+      return;
+    }
+    if (c.binary(buffer)) {
       hit++;
     } else {
       miss++;

@@ -437,6 +437,7 @@ public:
   bool enabled() const {
     return _enabled;
   }
+  // Ignores closing clients, as the *All() sends do
   bool availableForWriteAll();
   bool availableForWrite(uint32_t id);
 

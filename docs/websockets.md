@@ -180,10 +180,15 @@ client has disconnected, a copy still answers: `status()` is never `WS_CONNECTED
 Copies of a client compare equal with `==`. Each copy has an address of its own, so compare
 clients, not pointers to them.
 
-`WS_EVT_DISCONNECT` runs on the task where the disconnect is reported, which can be the task that
-called `close()`, and inside another handler: `closeAll()` from a `WS_EVT_DATA` handler can
-deliver other clients' disconnects before it returns. A client's own disconnect waits until any
-handler running for that client has returned.
+`close()` sends a Close frame, then keeps the connection open until the client answers with its
+own, for at most two seconds, so `WS_EVT_DISCONNECT` follows later, where the connection's events
+run. Until then, `count()`, `availableForWriteAll()` and the `*All()` sends leave the client out.
+
+A send to a client set to close when its queue is full closes the connection instead, with no
+Close frame. Where the transport closes at once, as AsyncTCP does, the disconnect is delivered on
+the calling task before the send returns, inside any handler that made it; elsewhere it follows
+later, where the connection's events run. A client's own disconnect waits until any handler
+running for that client has returned.
 
 Once `close()` has been called, the client's disconnect is the only event left for it: frames
 that have already arrived are not delivered.
