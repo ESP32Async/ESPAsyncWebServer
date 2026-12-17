@@ -2013,7 +2013,14 @@ void AsyncWebSocketResponse::_respond(AsyncWebServerRequest *request) {
     },
     this
   );
-  request->client()->write(out.c_str(), _headLength, ASYNC_WRITE_FLAG_COPY);
+  // All of the head or none: the first ack of a part would switch the connection over
+  if (request->client()->add(out.c_str(), _headLength, ASYNC_WRITE_FLAG_COPY) < _headLength) {
+    async_ws_log_e("Failed to queue the handshake");
+    _state = RESPONSE_FAILED;
+    request->abort();
+    return;
+  }
+  request->client()->send();
   _state = RESPONSE_WAIT_ACK;
 }
 
