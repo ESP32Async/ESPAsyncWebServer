@@ -93,7 +93,8 @@ static size_t webSocketSendFrameWindow(AsyncClient *client) {
   if (space < 9) {
     return 0;
   }
-  return space - 8;
+  // The longest frame header webSocketAddFrame() writes carries a 16-bit length
+  return std::min(space - 8, size_t(0xFFFF));
 }
 
 // wire header length for a frame with this payload length/masking -- pure
