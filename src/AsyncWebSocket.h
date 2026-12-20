@@ -387,14 +387,14 @@ private:
   friend class AsyncWebSocketResponse;
   String _url;
   std::list<AsyncWebSocketClient> _clients;
-  uint32_t _cNextId;
+  uint32_t _nextId;
   AwsEventHandler _eventHandler;
   AwsHandshakeHandler _handshakeHandler;
   bool _enabled;
-  mutable asyncsrv::mutex_type _ws_clients_lock;
+  mutable asyncsrv::mutex_type _clientsLock;
   // The client whose callback is running: its disconnect is delivered when the callback returns.
   // One slot is enough because no transport runs one client's callback during another's.
-  // Guarded by _ws_clients_lock.
+  // Guarded by _clientsLock.
   AsyncWebSocketClientState *_inService{nullptr};
 
   // Put client in service
@@ -402,17 +402,17 @@ private:
   // Take client out of service, and deliver its disconnect if one came meanwhile.
   // Returns true if it did, so client is no longer listed.
   bool _endService(AsyncWebSocketClientState *client);
-  // Delivering a disconnect: _unlist() moves the client into gone, under _ws_clients_lock, and
+  // Delivering a disconnect: _unlist() moves the client into gone, under _clientsLock, and
   // _deliverDisconnect() then reports WS_EVT_DISCONNECT, outside it.
   void _unlist(AsyncWebSocketClientState *client, std::list<AsyncWebSocketClient> &gone);
   void _deliverDisconnect(AsyncWebSocketClientState *client, std::list<AsyncWebSocketClient> &gone);
-  uint32_t _getNextId() {
-    return _cNextId++;
+  uint32_t _takeId() {
+    return _nextId++;
   }
   AsyncWebSocketClient *_newClient(AsyncWebServerRequest *request);
-  void _handleDisconnect(AsyncWebSocketClientState *client);
-  void _handleEvent(AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len);
-  // Calls f once on each listed client, outside _ws_clients_lock.  f may close any client.
+  void _onDisconnect(AsyncWebSocketClientState *client);
+  void _callHandler(AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len);
+  // Calls f once on each listed client, outside _clientsLock.  f may close any client.
   template<typename F> void _forEachClient(F f);
 
 public:
@@ -425,8 +425,8 @@ public:
   // A copy would share the clients, and close them when it went
   AsyncWebSocket(const AsyncWebSocket &) = delete;
   AsyncWebSocket &operator=(const AsyncWebSocket &) = delete;
-  explicit AsyncWebSocket(const char *url, AwsEventHandler handler = nullptr) : _url(url), _cNextId(1), _eventHandler(handler), _enabled(true) {}
-  AsyncWebSocket(const String &url, AwsEventHandler handler = nullptr) : _url(url), _cNextId(1), _eventHandler(handler), _enabled(true) {}
+  explicit AsyncWebSocket(const char *url, AwsEventHandler handler = nullptr) : _url(url), _nextId(1), _eventHandler(handler), _enabled(true) {}
+  AsyncWebSocket(const String &url, AwsEventHandler handler = nullptr) : _url(url), _nextId(1), _eventHandler(handler), _enabled(true) {}
   ~AsyncWebSocket();
   const char *url() const {
     return _url.c_str();

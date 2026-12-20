@@ -236,10 +236,10 @@ bool AsyncWebSocketMessageBuffer::reserve(size_t size) {
 // status() shows AwaitingClose and Closing as WS_DISCONNECTING, Ended and Reported as
 // WS_DISCONNECTED.
 //
-// Locks.  _ws_clients_lock guards _clients and _inService, and is held for the change to Ended,
-// so exactly one path delivers the disconnect.  Each client's _queue_lock guards its queues and
+// Locks.  _clientsLock guards _clients and _inService, and is held for the change to Ended,
+// so exactly one path delivers the disconnect.  Each client's _queueLock guards its queues and
 // the frame in flight, and every phase change but Reported is made under it.  Take
-// _ws_clients_lock first.  Never call AsyncClient::close() holding _queue_lock: it can deliver the
+// _clientsLock first.  Never call AsyncClient::close() holding _queueLock: it can deliver the
 // disconnect at once, and free the state with its last handle.
 //
 // The slot.  A connection closes at once, but its disconnect is never delivered inside one of its
@@ -259,11 +259,11 @@ private:
     Reported
   };
 
-  AsyncClient *_client;           // owned: valid as long as this is
+  AsyncClient *_connection;       // owned: valid as long as this is
   AsyncWebSocket *const _server;  // used only until Reported
   AsyncWebSocketClient *_listed;  // the listed client: used only until Reported
-  uint32_t _clientId;
-  // Read unlocked to gate; read under _queue_lock to act on the queues.  The callbacks are never
+  uint32_t _id;
+  // Read unlocked to gate; read under _queueLock to act on the queues.  The callbacks are never
   // rewritten, and do nothing once Reported: some transports go on calling a client that still
   // exists.
   std::atomic<Phase> _phase;
@@ -271,7 +271,7 @@ private:
 
   std::atomic<uint32_t> _lastMessageTime;  // last activity; once closing, when closing began
   uint32_t _keepAlivePeriod;
-  mutable asyncsrv::mutex_type _queue_lock;
+  mutable asyncsrv::mutex_type _queueLock;
   std::deque<AsyncWebSocketMessage> _controlQueue;
   std::deque<AsyncWebSocketMessage> _messageQueue;
   bool _closeWhenFull = false;
@@ -288,18 +288,18 @@ private:
   size_t _frameSent{0};         // bytes of (header+in-flight payload) committed so far for the in-flight frame; 0 when idle
 
   // The following fields are used to parse incoming frames. They are reset when a frame is fully received.
-  AwsParseState _pstate;
+  AwsParseState _parseState;
   AwsFrameInfo _pinfo;
-  std::unique_ptr<uint8_t[]> _pbuffer;  // Payload buffer for torn control frames
+  std::unique_ptr<uint8_t[]> _controlBuffer;  // Payload buffer for torn control frames
 
   bool _queueControl(uint8_t opcode, const uint8_t *data = nullptr, size_t len = 0, bool limited = false);
   // limited: the application's, refused once the control queue holds WS_MAX_QUEUED_MESSAGES, like
   // a message.  An unlimited Pong answers a Ping.
   bool _queueControl(AsyncWebSocketMessage &&message, bool limited = false);
-  // Queues and runs; caller holds _queue_lock.  Returns what _runQueue() does.
+  // Queues and runs; caller holds _queueLock.  Returns what _runQueue() does.
   bool _pushControl(AsyncWebSocketMessage &&message);
   bool _queueMessage(AsyncWebSocketSharedBuffer buffer, uint8_t opcode = WS_TEXT, bool mask = false);
-  // Caller holds _queue_lock.  Returns true if it committed our Close while Closing: the caller
+  // Caller holds _queueLock.  Returns true if it committed our Close while Closing: the caller
   // then closes the connection, once it has released the lock.
   bool _runQueue();
 
@@ -308,7 +308,7 @@ private:
   bool _handleDataEvent(uint8_t *data, size_t len, bool endOfPaquet);
 
   // Internal function to handle a frame from the client.  Header information is stored in _pinfo.
-  bool _handleClientFrame(uint8_t *data, size_t datalen, bool last);
+  bool _handleFrame(uint8_t *data, size_t datalen, bool last);
 
   void _onAck(size_t len, uint32_t time);
   void _onError(int8_t);
@@ -325,13 +325,13 @@ private:
   void _deliverEvent(AwsEventType type, void *arg, uint8_t *data, size_t len);
   AwsClientStatus status() const;
 
-  // Moves to Ended, so that nothing queued goes out.  Caller holds _ws_clients_lock.
+  // Moves to Ended, so that nothing queued goes out.  Caller holds _clientsLock.
   void _setEnded();
   // Closes the connection of a client ended by the server's deletion, without reporting it
   void _closeNow();
-  // Drops all queued output, and the frame in flight.  Caller holds _queue_lock.
+  // Drops all queued output, and the frame in flight.  Caller holds _queueLock.
   void _dropOutput();
-  // Whether a Close of ours is still queued.  Caller holds _queue_lock.
+  // Whether a Close of ours is still queued.  Caller holds _queueLock.
   bool _closeQueued() const;
   // From Open, moves to `to` and queues our Close; from AwaitingClose, a move to Closing.  Closes
   // the connection if that leaves it Closing with no Close of ours queued.
@@ -359,8 +359,8 @@ class AsyncWebSocketClientState : public ClientStateImpl {
 public:
   using ClientStateImpl::ClientStateImpl;
   // ClientStateImpl's way to the server's event handler: only this class is the server's friend
-  static void _handleEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {
-    server->_handleEvent(client, type, arg, data, len);
+  static void _callHandler(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {
+    server->_callHandler(client, type, arg, data, len);
   }
 };
 
@@ -369,23 +369,23 @@ const size_t AWSC_PING_PAYLOAD_LEN = 22;
 constexpr uint32_t AWSC_CLOSE_TIMEOUT = 2000;  // ms a client has to answer our Close
 
 ClientStateImpl::ClientStateImpl(AsyncClient *client, AsyncWebSocket *server, uint32_t id)
-  : _client(client), _server(server), _listed(nullptr), _clientId(id), _phase(Phase::Open), _lastMessageTime(millis()), _keepAlivePeriod(0),
-    _pstate(AwsParseState::Start) {
+  : _connection(client), _server(server), _listed(nullptr), _id(id), _phase(Phase::Open), _lastMessageTime(millis()), _keepAlivePeriod(0),
+    _parseState(AwsParseState::Start) {
 
-  _client->setRxTimeout(0);
+  _connection->setRxTimeout(0);
   memset(&_pinfo, 0, sizeof(_pinfo));
 }
 
 ClientStateImpl::~ClientStateImpl() {
   {
-    asyncsrv::lock_guard_type lock(_queue_lock);
+    asyncsrv::lock_guard_type lock(_queueLock);
     _dropOutput();
   }
   // Deleting an open connection reports it, and nothing is listening any more
-  _client->onDisconnect(nullptr, nullptr);
+  _connection->onDisconnect(nullptr, nullptr);
   // This can run inside the connection's own callback, when that callback holds the last handle:
   // every transport lets a client be deleted there
-  delete _client;
+  delete _connection;
 }
 
 void ClientStateImpl::_dropOutput() {
@@ -398,7 +398,7 @@ void ClientStateImpl::_dropOutput() {
 }
 
 void ClientStateImpl::_setEnded() {
-  asyncsrv::lock_guard_type lock(_queue_lock);
+  asyncsrv::lock_guard_type lock(_queueLock);
   _phase.store(Phase::Ended, std::memory_order_relaxed);
   _dropOutput();
 }
@@ -406,9 +406,9 @@ void ClientStateImpl::_setEnded() {
 void ClientStateImpl::_closeNow() {
   // Its disconnect, if close() reports one, finds the client no longer listed
 #if defined(ESP8266) || defined(TARGET_RP2040) || defined(TARGET_RP2350) || defined(PICO_RP2040) || defined(PICO_RP2350)
-  _client->close(true);  // close() waits for a poll there
+  _connection->close(true);  // close() waits for a poll there
 #else
-  _client->close();
+  _connection->close();
 #endif
 }
 
@@ -418,7 +418,7 @@ const char *ClientStateImpl::_url() const {
 }
 
 void ClientStateImpl::_deliverEvent(AwsEventType type, void *arg, uint8_t *data, size_t len) {
-  AsyncWebSocketClientState::_handleEvent(_getServer(), _listed, type, arg, data, len);
+  AsyncWebSocketClientState::_callHandler(_getServer(), _listed, type, arg, data, len);
 }
 
 AwsClientStatus ClientStateImpl::status() const {
@@ -441,30 +441,30 @@ void ClientStateImpl::_onAck(size_t len, uint32_t time) {
     _lastMessageTime.store(millis(), std::memory_order_relaxed);
   }
 
-  asyncsrv::unique_lock_type lock(_queue_lock);
+  asyncsrv::unique_lock_type lock(_queueLock);
 
-  async_ws_log_v("[%s][%" PRIu32 "] ACK(%u)", _url(), _clientId, len);
+  async_ws_log_v("[%s][%" PRIu32 "] ACK(%u)", _url(), _id, len);
 
   // Messages are dequeued as soon as they're fully add()'ed, not on ack --
   // an ack only ever matters here as a sign that space() may have grown.
   if (_runQueue()) {
     lock.unlock();
-    _client->close();
+    _connection->close();
   }
 }
 
 void ClientStateImpl::_onPoll() {
-  asyncsrv::unique_lock_type lock(_queue_lock);
+  asyncsrv::unique_lock_type lock(_queueLock);
 
   bool closeNow = false;
-  if (_client->canSend() && (!_controlQueue.empty() || !_messageQueue.empty())) {
+  if (_connection->canSend() && (!_controlQueue.empty() || !_messageQueue.empty())) {
     closeNow = _runQueue();
   }
   const uint32_t idle = millis() - _lastMessageTime.load(std::memory_order_relaxed);
   const Phase phase = _phase.load(std::memory_order_relaxed);
   if (closeNow || ((phase == Phase::AwaitingClose || phase == Phase::Closing) && idle >= AWSC_CLOSE_TIMEOUT)) {
     lock.unlock();
-    _client->close();  // our Close is out and wants no answer, or the close has taken too long
+    _connection->close();  // our Close is out and wants no answer, or the close has taken too long
   } else if (phase == Phase::Open && _keepAlivePeriod > 0 && idle >= _keepAlivePeriod && _controlQueue.empty() && _messageQueue.empty()) {
     lock.unlock();
     ping((uint8_t *)AWSC_PING_PAYLOAD, AWSC_PING_PAYLOAD_LEN);
@@ -489,7 +489,7 @@ bool ClientStateImpl::_runQueue() {
       if (_sendingControl) {
         _framePayloadLen = target.size();
       } else {
-        const size_t window = webSocketSendFrameWindow(_client);
+        const size_t window = webSocketSendFrameWindow(_connection);
         if (!window) {
           break;  // no space to send right now
         }
@@ -515,12 +515,12 @@ bool ClientStateImpl::_runQueue() {
     }
 
     const size_t frameLen = webSocketFrameHeaderLen(_framePayloadLen, target.mask()) + _framePayloadLen;
-    async_ws_log_v("[%s][%" PRIu32 "][%" PRIu8 "] SEND ctrl:%d %u/%u", _url(), _clientId, frameOpcode, _sendingControl, _frameSent, frameLen);
+    async_ws_log_v("[%s][%" PRIu32 "][%" PRIu8 "] SEND ctrl:%d %u/%u", _url(), _id, frameOpcode, _sendingControl, _frameSent, frameLen);
 
     // Nothing after this may touch target unless something was added: a transport
     // that closes on a failed add (ESPAsyncTCP with SSL) reports the disconnect inside it, which
     // drops the queues.
-    const size_t added = webSocketAddFrame(_client, final, frameOpcode, target.mask(), _maskKey, payload, _framePayloadLen, _frameSent);
+    const size_t added = webSocketAddFrame(_connection, final, frameOpcode, target.mask(), _maskKey, payload, _framePayloadLen, _frameSent);
     _frameSent += added;
     needs_send |= (added > 0);
 
@@ -537,7 +537,7 @@ bool ClientStateImpl::_runQueue() {
       const uint8_t opcode = target.opcode();
       _controlQueue.pop_front();
       if (opcode == WS_DISCONNECT) {
-        async_ws_log_v("[%s][%" PRIu32 "] DISCONNECT SENT", _url(), _clientId);
+        async_ws_log_v("[%s][%" PRIu32 "] DISCONNECT SENT", _url(), _id);
         // No message may follow a Close frame; answers to Pings, queued after it, still go out
         _messageQueue.clear();
         _sent = 0;
@@ -555,23 +555,23 @@ bool ClientStateImpl::_runQueue() {
   }
 
   if (needs_send) {
-    _client->send();
+    _connection->send();
   }
   return closeNow;
 }
 
 bool ClientStateImpl::queueIsFull() const {
-  asyncsrv::lock_guard_type lock(_queue_lock);
+  asyncsrv::lock_guard_type lock(_queueLock);
   return (_messageQueue.size() >= WS_MAX_QUEUED_MESSAGES) || (_phase.load(std::memory_order_relaxed) != Phase::Open);
 }
 
 size_t ClientStateImpl::queueLen() const {
-  asyncsrv::lock_guard_type lock(_queue_lock);
+  asyncsrv::lock_guard_type lock(_queueLock);
   return _messageQueue.size();
 }
 
 bool ClientStateImpl::canSend() const {
-  asyncsrv::lock_guard_type lock(_queue_lock);
+  asyncsrv::lock_guard_type lock(_queueLock);
   return (_messageQueue.size() < WS_MAX_QUEUED_MESSAGES) && (_phase.load(std::memory_order_relaxed) == Phase::Open);
 }
 
@@ -586,7 +586,7 @@ bool ClientStateImpl::_queueControl(uint8_t opcode, const uint8_t *data, size_t 
 }
 
 bool ClientStateImpl::_queueControl(AsyncWebSocketMessage &&message, bool limited) {
-  asyncsrv::unique_lock_type lock(_queue_lock);
+  asyncsrv::unique_lock_type lock(_queueLock);
 
   // Once AwaitingClose, only answers to Pings are queued: until the client's Close, which ends the
   // parsing, its Pings still need them (RFC 6455 5.5.2)
@@ -611,13 +611,13 @@ bool ClientStateImpl::_queueControl(AsyncWebSocketMessage &&message, bool limite
 
 bool ClientStateImpl::_pushControl(AsyncWebSocketMessage &&message) {
   _controlQueue.push_back(std::move(message));
-  async_ws_log_v("[%s][%" PRIu32 "] QUEUE CTRL (%u) << %" PRIu8, _url(), _clientId, _controlQueue.size(), _controlQueue.back().opcode());
+  async_ws_log_v("[%s][%" PRIu32 "] QUEUE CTRL (%u) << %" PRIu8, _url(), _id, _controlQueue.size(), _controlQueue.back().opcode());
 
-  return _client->canSend() && _runQueue();
+  return _connection->canSend() && _runQueue();
 }
 
 bool ClientStateImpl::_queueMessage(AsyncWebSocketSharedBuffer buffer, uint8_t opcode, bool mask) {
-  asyncsrv::unique_lock_type lock(_queue_lock);
+  asyncsrv::unique_lock_type lock(_queueLock);
 
   if (!buffer || buffer->empty() || _phase.load(std::memory_order_relaxed) != Phase::Open) {
     return false;
@@ -627,24 +627,24 @@ bool ClientStateImpl::_queueMessage(AsyncWebSocketSharedBuffer buffer, uint8_t o
     if (_closeWhenFull) {
       _phase.store(Phase::Closing, std::memory_order_relaxed);  // no Close queued: closes at once
 
-      async_ws_log_w("[%s][%" PRIu32 "] Too many messages queued: closing connection", _url(), _clientId);
+      async_ws_log_w("[%s][%" PRIu32 "] Too many messages queued: closing connection", _url(), _id);
 
       // Unlock before closing: close() can report the disconnect at once, which takes
-      // _ws_clients_lock before _queue_lock, and can free this state with its last handle
+      // _clientsLock before _queueLock, and can free this state with its last handle
       lock.unlock();
-      _client->close();
+      _connection->close();
 
     } else {
-      async_ws_log_w("[%s][%" PRIu32 "] Too many messages queued: discarding new message", _url(), _clientId);
+      async_ws_log_w("[%s][%" PRIu32 "] Too many messages queued: discarding new message", _url(), _id);
     }
 
     return false;
   }
 
   _messageQueue.emplace_back(buffer, opcode, mask);
-  async_ws_log_v("[%s][%" PRIu32 "] QUEUE MSG (%u/%u) << %" PRIu8, _url(), _clientId, _messageQueue.size(), WS_MAX_QUEUED_MESSAGES, opcode);
+  async_ws_log_v("[%s][%" PRIu32 "] QUEUE MSG (%u/%u) << %" PRIu8, _url(), _id, _messageQueue.size(), WS_MAX_QUEUED_MESSAGES, opcode);
 
-  if (_client->canSend()) {
+  if (_connection->canSend()) {
     _runQueue();
   }
 
@@ -685,19 +685,19 @@ void ClientStateImpl::_startClosing(Phase to, uint16_t code, const char *message
   // queued means it has gone out
   bool closeNow;
   {
-    asyncsrv::unique_lock_type lock(_queue_lock);
+    asyncsrv::unique_lock_type lock(_queueLock);
     const Phase phase = _phase.load(std::memory_order_relaxed);
     if (phase == Phase::Open) {
       if (code && !body) {
         _phase.store(Phase::Closing, std::memory_order_relaxed);
         async_ws_log_e("Failed to allocate");
         lock.unlock();
-        _client->abort();
+        _connection->abort();
         return;
       }
       _phase.store(to, std::memory_order_relaxed);
       _lastMessageTime.store(millis(), std::memory_order_relaxed);
-      async_ws_log_w("[%s][%" PRIu32 "] CLOSE", _url(), _clientId);
+      async_ws_log_w("[%s][%" PRIu32 "] CLOSE", _url(), _id);
       closeNow = _pushControl(AsyncWebSocketMessage(len ? makeSharedBuffer(body.get(), len) : AsyncWebSocketSharedBuffer{}, WS_DISCONNECT));
     } else if (phase == Phase::AwaitingClose && to == Phase::Closing) {
       _phase.store(Phase::Closing, std::memory_order_relaxed);
@@ -707,7 +707,7 @@ void ClientStateImpl::_startClosing(Phase to, uint16_t code, const char *message
     }
   }
   if (closeNow) {
-    _client->close();
+    _connection->close();
   }
 }
 
@@ -716,12 +716,12 @@ bool ClientStateImpl::ping(const uint8_t *data, size_t len) {
 }
 
 void ClientStateImpl::_onError(int8_t err) {
-  async_ws_log_v("[%s][%" PRIu32 "] ERROR %" PRIi8, _url(), _clientId, static_cast<int8_t>(err));
+  async_ws_log_v("[%s][%" PRIu32 "] ERROR %" PRIi8, _url(), _id, static_cast<int8_t>(err));
 }
 
 void ClientStateImpl::_onTimeout(uint32_t time) {
-  async_ws_log_v("[%s][%" PRIu32 "] TIMEOUT %" PRIu32, _url(), _clientId, time);
-  _client->close();
+  async_ws_log_v("[%s][%" PRIu32 "] TIMEOUT %" PRIu32, _url(), _id, time);
+  _connection->close();
 }
 
 void ClientStateImpl::_onData(void *pbuf, size_t plen) {
@@ -732,13 +732,13 @@ void ClientStateImpl::_onData(void *pbuf, size_t plen) {
 
   while (plen > 0) {
     async_ws_log_v(
-      "[%s][%" PRIu32 "] DATA plen: %" PRIu32 ", _pstate: %" PRIu8 ", _phase: %" PRIu8, _url(), _clientId, static_cast<uint32_t>(plen),
-      static_cast<uint8_t>(_pstate), static_cast<uint8_t>(_phase.load(std::memory_order_relaxed))
+      "[%s][%" PRIu32 "] DATA plen: %" PRIu32 ", _parseState: %" PRIu8 ", _phase: %" PRIu8, _url(), _id, static_cast<uint32_t>(plen),
+      static_cast<uint8_t>(_parseState), static_cast<uint8_t>(_phase.load(std::memory_order_relaxed))
     );
 
     bool consume_byte = true;
 
-    switch (_pstate) {
+    switch (_parseState) {
       case AwsParseState::Start:
         // First header byte
         _pinfo.index = 0;
@@ -757,13 +757,13 @@ void ClientStateImpl::_onData(void *pbuf, size_t plen) {
             fits = !unfinished;  // a new message
           }
           if (!fits) {
-            async_ws_log_v("[%s][%" PRIu32 "] DATA frame header error: %02" PRIx8, _url(), _clientId, data[0]);
-            _pstate = AwsParseState::Error;
+            async_ws_log_v("[%s][%" PRIu32 "] DATA frame header error: %02" PRIx8, _url(), _id, data[0]);
+            _parseState = AwsParseState::Error;
             _fail(WS_CLOSE_PROTOCOL_ERROR);
             return;
           }
         }
-        _pstate = AwsParseState::Length;
+        _parseState = AwsParseState::Length;
         break;
       case AwsParseState::Length:
         // Second header byte
@@ -771,109 +771,107 @@ void ClientStateImpl::_onData(void *pbuf, size_t plen) {
         _pinfo.len = data[0] & 0x7F;
         // Validate length for control frames (must be <= 125)
         if ((_pinfo.opcode & 0x08) != 0 && _pinfo.len > 125) {
-          async_ws_log_v(
-            "[%s][%" PRIu32 "] DATA control frame length error: opcode: %" PRIu8 ", len: %" PRIu64 "\n", _url(), _clientId, _pinfo.opcode, _pinfo.len
-          );
-          _pstate = AwsParseState::Error;
+          async_ws_log_v("[%s][%" PRIu32 "] DATA control frame length error: opcode: %" PRIu8 ", len: %" PRIu64 "\n", _url(), _id, _pinfo.opcode, _pinfo.len);
+          _parseState = AwsParseState::Error;
           _fail(WS_CLOSE_PROTOCOL_ERROR);
           return;  // Abort processing this frame
         }
         // Select length type
         if (_pinfo.len == 126) {
-          _pstate = AwsParseState::Length2_1;
+          _parseState = AwsParseState::Length2_1;
         } else if (_pinfo.len == 127) {
-          _pstate = AwsParseState::Length8_1;
+          _parseState = AwsParseState::Length8_1;
         } else {
-          _pstate = (_pinfo.masked) ? AwsParseState::Mask_0 : AwsParseState::Payload;
+          _parseState = (_pinfo.masked) ? AwsParseState::Mask_0 : AwsParseState::Payload;
         }
         break;
 
       // 2-byte length form
       case AwsParseState::Length2_1:
         _pinfo.len = (data[0] << 8);
-        _pstate = AwsParseState::Length2_2;
+        _parseState = AwsParseState::Length2_2;
         break;
       case AwsParseState::Length2_2:
         _pinfo.len += data[0];
-        _pstate = (_pinfo.masked) ? AwsParseState::Mask_0 : AwsParseState::Payload;
+        _parseState = (_pinfo.masked) ? AwsParseState::Mask_0 : AwsParseState::Payload;
         break;
 
       // 8-byte length form, tediously unrolled
       case AwsParseState::Length8_1:
         _pinfo.len = (uint64_t)data[0] << 56;
-        _pstate = AwsParseState::Length8_2;
+        _parseState = AwsParseState::Length8_2;
         break;
       case AwsParseState::Length8_2:
         _pinfo.len += (uint64_t)data[0] << 48;
-        _pstate = AwsParseState::Length8_3;
+        _parseState = AwsParseState::Length8_3;
         break;
       case AwsParseState::Length8_3:
         _pinfo.len += (uint64_t)data[0] << 40;
-        _pstate = AwsParseState::Length8_4;
+        _parseState = AwsParseState::Length8_4;
         break;
       case AwsParseState::Length8_4:
         _pinfo.len += (uint64_t)data[0] << 32;
-        _pstate = AwsParseState::Length8_5;
+        _parseState = AwsParseState::Length8_5;
         break;
       case AwsParseState::Length8_5:
         _pinfo.len += (uint64_t)data[0] << 24;
-        _pstate = AwsParseState::Length8_6;
+        _parseState = AwsParseState::Length8_6;
         break;
       case AwsParseState::Length8_6:
         _pinfo.len += (uint64_t)data[0] << 16;
-        _pstate = AwsParseState::Length8_7;
+        _parseState = AwsParseState::Length8_7;
         break;
       case AwsParseState::Length8_7:
         _pinfo.len += (uint64_t)data[0] << 8;
-        _pstate = AwsParseState::Length8_8;
+        _parseState = AwsParseState::Length8_8;
         break;
       case AwsParseState::Length8_8:
         _pinfo.len += (uint64_t)data[0];
-        _pstate = (_pinfo.masked) ? AwsParseState::Mask_0 : AwsParseState::Payload;
+        _parseState = (_pinfo.masked) ? AwsParseState::Mask_0 : AwsParseState::Payload;
         break;
 
       // Mask bytes
       case AwsParseState::Mask_0:
         _pinfo.mask[0] = data[0];
-        _pstate = AwsParseState::Mask_1;
+        _parseState = AwsParseState::Mask_1;
         break;
       case AwsParseState::Mask_1:
         _pinfo.mask[1] = data[0];
-        _pstate = AwsParseState::Mask_2;
+        _parseState = AwsParseState::Mask_2;
         break;
       case AwsParseState::Mask_2:
         _pinfo.mask[2] = data[0];
-        _pstate = AwsParseState::Mask_3;
+        _parseState = AwsParseState::Mask_3;
         break;
       case AwsParseState::Mask_3:
         _pinfo.mask[3] = data[0];
-        _pstate = AwsParseState::Payload;
+        _parseState = AwsParseState::Payload;
         break;
 
       // And finally, payload processing
       case AwsParseState::Payload:
       {
         async_ws_log_v(
-          "[%s][%" PRIu32 "] DATA _pinfo: index: %" PRIu64 ", final: %" PRIu8 ", opcode: %" PRIu8 ", masked: %" PRIu8 ", len: %" PRIu64, _url(), _clientId,
+          "[%s][%" PRIu32 "] DATA _pinfo: index: %" PRIu64 ", final: %" PRIu8 ", opcode: %" PRIu8 ", masked: %" PRIu8 ", len: %" PRIu64, _url(), _id,
           _pinfo.index, _pinfo.final, _pinfo.opcode, _pinfo.masked, _pinfo.len
         );
         const size_t datalen = static_cast<size_t>(std::min<uint64_t>(_pinfo.len - _pinfo.index, plen));
-        if (!_handleClientFrame(data, datalen, datalen == plen)) {  // datalen == plen means that we are processing the last part of the current TCP packet
-          return;                                                   // closing: nothing further is processed
+        if (!_handleFrame(data, datalen, datalen == plen)) {  // datalen == plen means that we are processing the last part of the current TCP packet
+          return;                                             // closing: nothing further is processed
         }
         consume_byte = false;
         data += datalen;
         plen -= datalen;
         if (_pinfo.index >= _pinfo.len) {
-          _pstate = AwsParseState::Start;
+          _parseState = AwsParseState::Start;
         }
         break;
       }
 
       case AwsParseState::Error:
-        async_ws_log_v("[%s][%" PRIu32 "] DATA error state, ignoring data len: %" PRIu32, _url(), _clientId, static_cast<uint32_t>(plen));
+        async_ws_log_v("[%s][%" PRIu32 "] DATA error state, ignoring data len: %" PRIu32, _url(), _id, static_cast<uint32_t>(plen));
         return;  // ignore any further data
-    }  // end switch over _pstate
+    }  // end switch over _parseState
 
     if (consume_byte) {
       // Advance the buffer by one byte.  Centralized to save copy-and-paste in so many states.
@@ -883,23 +881,23 @@ void ClientStateImpl::_onData(void *pbuf, size_t plen) {
   }  // end while(plen > 0)
 
   // data completely consumed
-  if ((_pinfo.opcode == WS_DISCONNECT) && (_pstate == AwsParseState::Mask_0) && (_pinfo.len == 0)) {
+  if ((_pinfo.opcode == WS_DISCONNECT) && (_parseState == AwsParseState::Mask_0) && (_pinfo.len == 0)) {
     // Safari close frame edge case: masked bit set but no mask data
-    async_ws_log_v("[%s][%" PRIu32 "] DATA close frame with incomplete mask, treating as unmasked", _url(), _clientId);
+    async_ws_log_v("[%s][%" PRIu32 "] DATA close frame with incomplete mask, treating as unmasked", _url(), _id);
     _pinfo.masked = 0;
-    _pstate = AwsParseState::Payload;
+    _parseState = AwsParseState::Payload;
   }
 
   // A zero-length frame could be at the end of the packet; dispatch it now.
-  if ((_pstate == AwsParseState::Payload) && (_pinfo.len == 0)) {
-    if (!_handleClientFrame(data, 0, true)) {
+  if ((_parseState == AwsParseState::Payload) && (_pinfo.len == 0)) {
+    if (!_handleFrame(data, 0, true)) {
       return;
     }
-    _pstate = AwsParseState::Start;
+    _parseState = AwsParseState::Start;
   }
 }
 
-bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool last) {
+bool ClientStateImpl::_handleFrame(uint8_t *data, size_t datalen, bool last) {
   // Process a frame from the client.  Header information is stored in _pinfo.
   // Returns true on successful handling, false on error.
 
@@ -921,7 +919,7 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
     if (datalen > 0) {
       if (_pinfo.opcode < WS_DISCONNECT) {  // continuation or text/binary frame
         async_ws_log_v(
-          "[%s][%" PRIu32 "] DATA processing next fragment of %s frame %" PRIu32 ", index: %" PRIu64 ", len: %" PRIu32 "", _url(), _clientId,
+          "[%s][%" PRIu32 "] DATA processing next fragment of %s frame %" PRIu32 ", index: %" PRIu64 ", len: %" PRIu32 "", _url(), _id,
           (_pinfo.message_opcode == WS_TEXT) ? "text" : "binary", _pinfo.num, _pinfo.index, (uint32_t)datalen
         );
         if (!_handleDataEvent(data, datalen, last)) {
@@ -929,24 +927,24 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
         }
       } else {
         // Control frame fragmented across TCP packets.  We must buffer the data until we have the complete frame.
-        if (!_pbuffer) {
+        if (!_controlBuffer) {
           uint8_t *pbuf = new (std::nothrow) uint8_t[(size_t)_pinfo.len];  // cast is safe because _pinfo.len is guaranteed to be <= 125 for control frames
           if (!pbuf) {
-            async_ws_log_e("[%s][%" PRIu32 "] DATA failed to allocate buffer for control frame", _url(), _clientId);
-            _pstate = AwsParseState::Error;
+            async_ws_log_e("[%s][%" PRIu32 "] DATA failed to allocate buffer for control frame", _url(), _id);
+            _parseState = AwsParseState::Error;
             _fail(WS_CLOSE_INTERNAL_ERROR);
             return false;
           }
-          _pbuffer.reset(pbuf);
+          _controlBuffer.reset(pbuf);
         }
         // Save data in buffer
-        memcpy(_pbuffer.get() + _pinfo.index, data, datalen);
+        memcpy(_controlBuffer.get() + _pinfo.index, data, datalen);
       }
     }
   } else if ((datalen + _pinfo.index) == _pinfo.len) {  // this is the last fragment for this frame
     if (_pinfo.opcode < WS_DISCONNECT) {                // continuation or text/binary frame
       async_ws_log_v(
-        "[%s][%" PRIu32 "] DATA processing final fragment of %s frame %" PRIu32 ", index: %" PRIu64 ", len: %" PRIu32 "", _url(), _clientId,
+        "[%s][%" PRIu32 "] DATA processing final fragment of %s frame %" PRIu32 ", index: %" PRIu64 ", len: %" PRIu32 "", _url(), _id,
         (_pinfo.message_opcode == WS_TEXT) ? "text" : "binary", _pinfo.num, _pinfo.index, (uint32_t)datalen
       );
 
@@ -959,16 +957,16 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
         _pinfo.message_opcode = WS_CONTINUATION;  // no message unfinished
       }
     } else {  // control frame
-      if (_pbuffer) {
-        memcpy(_pbuffer.get() + _pinfo.index, data, datalen);
-        data = _pbuffer.get();
+      if (_controlBuffer) {
+        memcpy(_controlBuffer.get() + _pinfo.index, data, datalen);
+        data = _controlBuffer.get();
         datalen = _pinfo.len;
       }
 
       if (_pinfo.opcode == WS_DISCONNECT) {
-        async_ws_log_v("[%s][%" PRIu32 "] DATA WS_DISCONNECT", _url(), _clientId);
+        async_ws_log_v("[%s][%" PRIu32 "] DATA WS_DISCONNECT", _url(), _id);
 
-        _pstate = AwsParseState::Error;  // terminal state: ignore any further data before the disconnect completes
+        _parseState = AwsParseState::Error;  // terminal state: ignore any further data before the disconnect completes
         // The answer carries the status code alone, or 1002 for a body too short for one or a code
         // that may not be sent
         uint8_t code[2] = {WS_CLOSE_PROTOCOL_ERROR >> 8, WS_CLOSE_PROTOCOL_ERROR & 0xFF};
@@ -981,12 +979,12 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
         bool answer = false;
         bool closeNow = false;
         {
-          asyncsrv::lock_guard_type lock(_queue_lock);
+          asyncsrv::lock_guard_type lock(_queueLock);
           const Phase phase = _phase.load(std::memory_order_relaxed);
           if (phase == Phase::Open) {
             answer = true;
             _phase.store(Phase::Closing, std::memory_order_relaxed);
-            _client->ackLater();
+            _connection->ackLater();
             closeNow = _pushControl(AsyncWebSocketMessage(datalen ? makeSharedBuffer(code, 2) : AsyncWebSocketSharedBuffer{}, WS_DISCONNECT));
           } else if (phase == Phase::AwaitingClose) {
             _phase.store(Phase::Closing, std::memory_order_relaxed);
@@ -1003,32 +1001,30 @@ bool ClientStateImpl::_handleClientFrame(uint8_t *data, size_t datalen, bool las
           }
         }
         if (closeNow) {
-          _client->close();
+          _connection->close();
         }
         return false;  // closing: nothing further is processed
       } else if (_pinfo.opcode == WS_PING) {
-        async_ws_log_v("[%s][%" PRIu32 "] DATA PING", _url(), _clientId);
+        async_ws_log_v("[%s][%" PRIu32 "] DATA PING", _url(), _id);
         if (_phase.load(std::memory_order_relaxed) == Phase::Open) {
           _deliverEvent(WS_EVT_PING, NULL, NULL, 0);
         }
         _queueControl(WS_PONG, data, datalen);
       } else if (_pinfo.opcode == WS_PONG) {
-        async_ws_log_v("[%s][%" PRIu32 "] DATA PONG", _url(), _clientId);
+        async_ws_log_v("[%s][%" PRIu32 "] DATA PONG", _url(), _id);
         if ((datalen != AWSC_PING_PAYLOAD_LEN || memcmp(AWSC_PING_PAYLOAD, data, AWSC_PING_PAYLOAD_LEN) != 0)
             && _phase.load(std::memory_order_relaxed) == Phase::Open) {
           _deliverEvent(WS_EVT_PONG, NULL, data, datalen);
         }
       }
 
-      _pbuffer.reset();  // free any control frame buffer
+      _controlBuffer.reset();  // free any control frame buffer
     }
   } else {
     // unexpected frame protocol error - how is this possible?
-    async_ws_log_v(
-      "[%s][%" PRIu32 "] DATA frame error: len: %u, index: %" PRIu64 ", total: %" PRIu64 "\n", _url(), _clientId, datalen, _pinfo.index, _pinfo.len
-    );
+    async_ws_log_v("[%s][%" PRIu32 "] DATA frame error: len: %u, index: %" PRIu64 ", total: %" PRIu64 "\n", _url(), _id, datalen, _pinfo.index, _pinfo.len);
 
-    _pstate = AwsParseState::Error;
+    _parseState = AwsParseState::Error;
     _fail(WS_CLOSE_PROTOCOL_ERROR);
     return false;
   }
@@ -1072,7 +1068,7 @@ bool ClientStateImpl::_handleDataEvent(uint8_t *data, size_t len, bool endOfPaqu
         _deliverEvent(WS_EVT_DATA, (void *)&_pinfo, copy.get(), len);
       } else {
         async_ws_log_e("Failed to allocate");
-        _client->abort();
+        _connection->abort();
         return false;  // failure!
       }
     } else {
@@ -1095,7 +1091,7 @@ AsyncWebSocketClient::AsyncWebSocketClient(Key, std::shared_ptr<AsyncWebSocketCl
   : _state(std::move(state)), _tempObject(_state->_tempObject) {}
 
 uint32_t AsyncWebSocketClient::id() const {
-  return _state->_clientId;
+  return _state->_id;
 }
 
 AwsClientStatus AsyncWebSocketClient::status() const {
@@ -1103,11 +1099,11 @@ AwsClientStatus AsyncWebSocketClient::status() const {
 }
 
 AsyncClient *AsyncWebSocketClient::client() {
-  return _state->_client;
+  return _state->_connection;
 }
 
 const AsyncClient *AsyncWebSocketClient::client() const {
-  return _state->_client;
+  return _state->_connection;
 }
 
 AsyncWebSocket *AsyncWebSocketClient::server() {
@@ -1298,11 +1294,11 @@ bool AsyncWebSocketClient::binary(const __FlashStringHelper *data, size_t len) {
 #endif
 
 IPAddress ClientStateImpl::remoteIP() const {
-  return _client->remoteIP();
+  return _connection->remoteIP();
 }
 
 uint16_t ClientStateImpl::remotePort() const {
-  return _client->remotePort();
+  return _connection->remotePort();
 }
 
 /*
@@ -1317,7 +1313,7 @@ AsyncWebSocket::~AsyncWebSocket() {
     std::list<AsyncWebSocketClient> gone;
     AsyncWebSocketClientState *client;
     {
-      asyncsrv::lock_guard_type lock(_ws_clients_lock);
+      asyncsrv::lock_guard_type lock(_clientsLock);
       if (_clients.empty()) {
         return;
       }
@@ -1330,7 +1326,7 @@ AsyncWebSocket::~AsyncWebSocket() {
   }
 }
 
-void AsyncWebSocket::_handleEvent(AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {
+void AsyncWebSocket::_callHandler(AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {
   if (_eventHandler != NULL) {
     _eventHandler(this, client, type, arg, data, len);
   }
@@ -1342,7 +1338,7 @@ AsyncWebSocketClient *AsyncWebSocket::_newClient(AsyncWebServerRequest *request)
   // Adopt the connection from the request.  Owned here until the state owns it, so that a throw
   // leaves nothing behind; the state then owns it, and is not listed until it can be.
   std::unique_ptr<AsyncClient> connection(request->clientRelease());
-  std::shared_ptr<AsyncWebSocketClientState> state = std::make_shared<AsyncWebSocketClientState>(connection.get(), this, _getNextId());
+  std::shared_ptr<AsyncWebSocketClientState> state = std::make_shared<AsyncWebSocketClientState>(connection.get(), this, _takeId());
   AsyncClient *tcp = connection.release();
   AsyncWebSocketClient *facade;
   AsyncWebSocketClientState *client = state.get();
@@ -1375,8 +1371,8 @@ AsyncWebSocketClient *AsyncWebSocket::_newClient(AsyncWebServerRequest *request)
       AsyncWebSocketClientState *client = static_cast<AsyncWebSocketClientState *>(r);
       if (AsyncWebSocket *server = client->_getServer()) {
         const auto pin = client->shared_from_this();
-        async_ws_log_v("[%s][%" PRIu32 "] DISCONNECT", server->url(), client->_clientId);
-        server->_handleDisconnect(client);
+        async_ws_log_v("[%s][%" PRIu32 "] DISCONNECT", server->url(), client->_id);
+        server->_onDisconnect(client);
       }
     },
     client
@@ -1418,29 +1414,29 @@ AsyncWebSocketClient *AsyncWebSocket::_newClient(AsyncWebServerRequest *request)
   );
 
   {
-    asyncsrv::lock_guard_type lock(_ws_clients_lock);
+    asyncsrv::lock_guard_type lock(_clientsLock);
     _clients.emplace_back(AsyncWebSocketClient::Key(), std::move(state));
     facade = &_clients.back();
     client->_listed = facade;
     // In service before another task can see it listed, and close it
     _inService = client;
   }
-  _handleEvent(facade, WS_EVT_CONNECT, request, NULL, 0);
+  _callHandler(facade, WS_EVT_CONNECT, request, NULL, 0);
   // req_lock releases the request object at the end of this function scope
   return _endService(client) ? nullptr : facade;
 }
 
 void AsyncWebSocket::_beginService(AsyncWebSocketClientState *client) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
+  asyncsrv::lock_guard_type lock(_clientsLock);
   _inService = client;
 }
 
 bool AsyncWebSocket::_endService(AsyncWebSocketClientState *client) {
   std::list<AsyncWebSocketClient> gone;
   {
-    asyncsrv::lock_guard_type lock(_ws_clients_lock);
+    asyncsrv::lock_guard_type lock(_clientsLock);
     _inService = nullptr;
-    // No need for _queue_lock: the change to Ended is made under _ws_clients_lock as well
+    // No need for _queueLock: the change to Ended is made under _clientsLock as well
     if (client->_phase.load(std::memory_order_relaxed) < AsyncWebSocketClientState::Phase::Ended) {
       return false;
     }
@@ -1450,11 +1446,11 @@ bool AsyncWebSocket::_endService(AsyncWebSocketClientState *client) {
   return true;
 }
 
-void AsyncWebSocket::_handleDisconnect(AsyncWebSocketClientState *client) {
+void AsyncWebSocket::_onDisconnect(AsyncWebSocketClientState *client) {
   std::list<AsyncWebSocketClient> gone;
   {
-    // Under _ws_clients_lock, so that exactly one of this and _endService() delivers the disconnect
-    asyncsrv::lock_guard_type lock(_ws_clients_lock);
+    // Under _clientsLock, so that exactly one of this and _endService() delivers the disconnect
+    asyncsrv::lock_guard_type lock(_clientsLock);
     client->_setEnded();
     if (client == _inService) {
       return;
@@ -1475,7 +1471,7 @@ template<typename F> void AsyncWebSocket::_forEachClient(F f) {
     std::shared_ptr<AsyncWebSocketClientState> batch[batchSize];  // keeps them while f runs
     size_t taken = 0;
     {
-      asyncsrv::lock_guard_type lock(_ws_clients_lock);
+      asyncsrv::lock_guard_type lock(_clientsLock);
       auto i = std::find_if(_clients.begin(), _clients.end(), [next](const AsyncWebSocketClient &c) {
         return c.id() >= next;
       });
@@ -1484,7 +1480,7 @@ template<typename F> void AsyncWebSocket::_forEachClient(F f) {
       }
       more = i != _clients.end();
       if (taken) {
-        next = batch[taken - 1]->_clientId + 1;
+        next = batch[taken - 1]->_id + 1;
         more = more && next != 0;  // 0: took the last possible id
       }
     }
@@ -1508,24 +1504,24 @@ void AsyncWebSocket::_deliverDisconnect(AsyncWebSocketClientState *client, std::
   if (gone.empty()) {
     return;
   }
-  _handleEvent(&gone.front(), WS_EVT_DISCONNECT, NULL, NULL, 0);
+  _callHandler(&gone.front(), WS_EVT_DISCONNECT, NULL, NULL, 0);
   client->_phase.store(AsyncWebSocketClientState::Phase::Reported, std::memory_order_relaxed);
 }
 
 std::list<AsyncWebSocketClient> AsyncWebSocket::getClients() const {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
+  asyncsrv::lock_guard_type lock(_clientsLock);
   return _clients;
 }
 
 bool AsyncWebSocket::availableForWriteAll() {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
+  asyncsrv::lock_guard_type lock(_clientsLock);
   return std::none_of(std::begin(_clients), std::end(_clients), [](const AsyncWebSocketClient &c) {
     return c.status() == WS_CONNECTED && c.queueIsFull();
   });
 }
 
 bool AsyncWebSocket::availableForWrite(uint32_t id) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
+  asyncsrv::lock_guard_type lock(_clientsLock);
   const auto iter = std::find_if(std::begin(_clients), std::end(_clients), [id](const AsyncWebSocketClient &c) {
     return c.id() == id && c.status() == WS_CONNECTED;
   });
@@ -1533,14 +1529,14 @@ bool AsyncWebSocket::availableForWrite(uint32_t id) {
 }
 
 size_t AsyncWebSocket::count() const {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
+  asyncsrv::lock_guard_type lock(_clientsLock);
   return std::count_if(std::begin(_clients), std::end(_clients), [](const AsyncWebSocketClient &c) {
     return c.status() == WS_CONNECTED;
   });
 }
 
 AsyncWebSocketClientPtr AsyncWebSocket::client(uint32_t id) {
-  asyncsrv::lock_guard_type lock(_ws_clients_lock);
+  asyncsrv::lock_guard_type lock(_clientsLock);
   const auto iter = std::find_if(_clients.begin(), _clients.end(), [id](const AsyncWebSocketClient &c) {
     return c.id() == id && c.status() == WS_CONNECTED;
   });
@@ -1568,7 +1564,7 @@ void AsyncWebSocket::closeAll(uint16_t code, const char *message) {
 void AsyncWebSocket::cleanupClients(uint16_t maxClients) {
   std::shared_ptr<AsyncWebSocketClientState> oldest;
   {
-    asyncsrv::lock_guard_type lock(_ws_clients_lock);
+    asyncsrv::lock_guard_type lock(_clientsLock);
     const size_t c = count();
     if (c > maxClients) {
       // The oldest connected: an older one may be closing already
