@@ -224,6 +224,11 @@ void AsyncCallbackJsonWebHandler::handleBody(AsyncWebServerRequest *request, uin
     }
 
     if (request->_tempObject != NULL) {
+      // the buffer holds `total` bytes: never write past it
+      if (index > total || len > total - index) {
+        request->sendRawResponse(asyncsrv::T_HTTP_400_HEAD);
+        return;
+      }
       uint8_t *buffer = (uint8_t *)request->_tempObject;
       memcpy(buffer + index, data, len);
     }
