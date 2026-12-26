@@ -648,6 +648,7 @@ private:
   const char *_parseLine();
   const char *_parsePlainPostChar(uint8_t data);
   const char *_parseMultipartPostByte(uint8_t data, bool last);
+  bool _parseDispositionParams(const String &line);
   void _addGetParams(const String &params);
 
   void _handleUploadStart();
