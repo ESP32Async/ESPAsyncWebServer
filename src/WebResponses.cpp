@@ -256,6 +256,10 @@ bool AsyncWebServerResponse::_finished() const {
 bool AsyncWebServerResponse::_failed() const {
   return _state == RESPONSE_FAILED;
 }
+bool AsyncWebServerResponse::_clientWillClose(uint8_t version) const {
+  // as _assembleHead() writes the head: HTTP/1.0 gets no Transfer-Encoding
+  return _sendContentLength || (_chunked && version);
+}
 bool AsyncWebServerResponse::_sourceValid() const {
   return false;
 }

@@ -262,26 +262,60 @@ void AsyncWebServerRequest::_onPoll() {
   // os_printf("p\n");
   if (_response && _client && _client->canSend()) {
     _response->_ack(this, 0, 0);
+    if (_response->_finished()) {
+      _completeRequest();
+    }
   }
 }
 
 void AsyncWebServerRequest::_onAck(size_t len, uint32_t time) {
   // os_printf("a:%u:%u\n", len, time);
-  if (!_response) {
+  if (!_response || _response->_finished()) {
     return;
   }
 
   std::shared_ptr<AsyncWebServerRequest> self = _this;  // Ensure we stay in scope over the function
 
-  if (!_response->_finished()) {
-    _response->_ack(this, len, time);
-    // recheck if response has just completed, close connection
-    if (_response->_finished()) {
-      _client->close();  // this will trigger _onDisconnect() and object destruction
-    }
+  _response->_ack(this, len, time);
+  if (_response->_finished()) {
+    _completeRequest();
+  }
+}
+
+// Responses write with ASYNC_WRITE_FLAG_COPY, so once one is finished lwIP
+// holds all of it and the request and response can go before any ACK.
+void AsyncWebServerRequest::_completeRequest() {
+  if (_response->_failed()) {
+    return;  // the failure already ended the connection
+  }
+  if (_response->_clientWillClose(_version)) {
+    _leaveCloseToClient();
   } else {
-    // this will close responses that were complete via a single _send() call
-    _client->close();  // this will trigger _onDisconnect() and object destruction
+    _client->close();  // the close ends the body
+  }
+}
+
+// Leaves the connection for the client to close, so that the client, not us,
+// holds TIME_WAIT: lwIP answers no SYN on a TIME_WAIT pcb, which stalls a
+// client that reuses its port.  The client is freed when it disconnects; the
+// rx timeout closes it if the client does not.  Incoming data is acked and
+// dropped, as AsyncClient does with no onData handler.
+void AsyncWebServerRequest::_leaveCloseToClient() {
+  if (_onDisconnectfn) {
+    _onDisconnectfn();  // the request ends here, not at the disconnect
+  }
+  uint32_t const timeout = _server->_httpRxTimeout;
+  AsyncClient *c = clientRelease();  // may destroy this
+  c->onDisconnect(
+    [](void *, AsyncClient *c) {
+      delete c;
+    },
+    nullptr
+  );
+  if (timeout) {
+    c->setRxTimeout(timeout);
+  } else {
+    c->close();  // without a timeout a silent client would hold the slot for good
   }
 }
 
@@ -1239,6 +1273,9 @@ void AsyncWebServerRequest::_send() {
     _client->setRxTimeout(0);
     _response->_respond(this);
     _sent = true;
+    if (_response->_finished()) {
+      _completeRequest();
+    }
   }
 }
 

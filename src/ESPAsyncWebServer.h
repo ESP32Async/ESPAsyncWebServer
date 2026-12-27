@@ -641,6 +641,9 @@ private:
   void _onTimeout(uint32_t time);
   void _onDisconnect();
   void _onData(void *buf, size_t len);
+  // Both may destroy the request: callers hold a reference or return at once.
+  void _completeRequest();
+  void _leaveCloseToClient();
 
   bool _parseReqHead();
   // return the raw response to stop the request with, or nullptr to continue
@@ -1868,6 +1871,8 @@ public:
   virtual bool _started() const;
   virtual bool _finished() const;
   virtual bool _failed() const;
+  // Whether the head tells the client where the body ends, so the client can close once it has it
+  bool _clientWillClose(uint8_t version) const;
   virtual bool _sourceValid() const;
   virtual void _respond(AsyncWebServerRequest *request);
 
