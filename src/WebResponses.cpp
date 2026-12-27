@@ -400,6 +400,10 @@ size_t AsyncAbstractResponse::write_send_buffs(AsyncWebServerRequest *request, s
     // copy headers buffer to sock buffer
     size_t const pcb_written =
       request->client()->add(_assembled_headers.c_str() + _writtenHeadersLength, _assembled_headers.length() - _writtenHeadersLength, ASYNC_WRITE_FLAG_COPY);
+    if (!pcb_written) {
+      // No bytes were queued, so no ACK can return a credit. Retry on the next poll.
+      return 0;
+    }
     _writtenHeadersLength += pcb_written;
     if (_writtenHeadersLength < _assembled_headers.length()) {
 // we were not able to fit all headers in current buff, send this part here and return later for the rest
