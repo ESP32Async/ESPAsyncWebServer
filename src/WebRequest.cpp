@@ -143,7 +143,7 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
       for (i = 0; i < len; i++) {
         // Check for null characters in header
         if (!str[i]) {
-          sendRawResponse(asyncsrv::T_HTTP_400_HEAD);
+          sendRawResponse(asyncsrv::T_HTTP_400_HEAD, true);
           return;
         }
         if (str[i] == '\n') {
@@ -155,7 +155,7 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
         str[len - 1] = 0;
         if (!_temp.reserve(_temp.length() + len)) {
           async_ws_log_e("Failed to allocate");
-          sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+          sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
           return;
         }
         _temp.concat(str);
@@ -166,12 +166,12 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
         // truncate the header line and desync the parser, so abort instead.
         if (!_temp.concat(str)) {
           async_ws_log_e("Failed to allocate");
-          sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+          sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
           return;
         }
         _temp.trim();
         if (const char *response = _parseLine()) {
-          sendRawResponse(response);
+          sendRawResponse(response, true);
           return;
         }
         if (_parseState == PARSE_REQ_END) {
@@ -201,7 +201,7 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
           size_t idx;
           for (idx = 0; idx < len; idx++) {
             if (const char *response = _parseMultipartPostByte(((uint8_t *)buf)[idx], idx == len - 1)) {
-              sendRawResponse(response);
+              sendRawResponse(response, true);
               return;
             }
             _parsedLength++;
@@ -239,7 +239,7 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
           for (idx = 0; idx < len; idx++) {
             _parsedLength++;
             if (const char *response = _parsePlainPostChar(((uint8_t *)buf)[idx])) {
-              sendRawResponse(response);
+              sendRawResponse(response, true);
               return;
             }
           }
@@ -425,7 +425,7 @@ void AsyncWebServerRequest::_parseChunkedBytes(uint8_t *buf, size_t len) {
       if (_contentLength && (curLen > _contentLength || _chunkStartIndex > _contentLength - curLen)) {
         async_ws_log_d("Chunked body exceeds the announced length, aborting");
         _chunkSize = 0;
-        sendRawResponse(asyncsrv::T_HTTP_400_HEAD);
+        sendRawResponse(asyncsrv::T_HTTP_400_HEAD, true);
         return;
       }
 
@@ -530,7 +530,7 @@ void AsyncWebServerRequest::_parseChunkedBytes(uint8_t *buf, size_t len) {
         // If there was an error when parsing the chunk length, the
         // rest of the data stream is unreliable: reject the request.
         _chunkSize = 0;
-        sendRawResponse(asyncsrv::T_HTTP_400_HEAD);
+        sendRawResponse(asyncsrv::T_HTTP_400_HEAD, true);
         return;
       }
     }
@@ -1265,7 +1265,7 @@ void AsyncWebServerRequest::_send() {
     // connection instead of dereferencing a null response
     if (!_response) {
       async_ws_log_e("Failed to allocate");
-      sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+      sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
       return;
     }
 
@@ -1298,15 +1298,22 @@ void AsyncWebServerRequest::abort() {
   }
 }
 
-void AsyncWebServerRequest::sendRawResponse(const char *response) {
-  // write() queues the head and flushes immediately; lwIP defers the FIN until
-  // all queued data is acked, so the error head is delivered before the close.
+void AsyncWebServerRequest::sendRawResponse(const char *response, bool addContentLength) {
+  // write() queues the head and flushes; the head outlives the request, so
+  // nothing need wait for its ACK
   if (!_sent && _client) {
     _sent = true;
     _paused = false;
     _parseState = PARSE_REQ_END;
-    _client->write(response, strlen(response));
-    _client->close();
+    size_t len = strlen(response);
+    if (!addContentLength) {
+      _client->write(response, len);
+      _client->close();  // the close may be all that ends the response
+      return;
+    }
+    _client->add(response, len - 2);  // up to the head's blank line
+    _client->write(asyncsrv::T_CONTENT_LENGTH_0, sizeof(asyncsrv::T_CONTENT_LENGTH_0) - 1);
+    _leaveCloseToClient();
   }
 }
 
@@ -1504,7 +1511,7 @@ void AsyncWebServerRequest::send(AsyncWebServerResponse *response) {
     if (_response == NULL) {
       // not even the fallback could be allocated: give up on this connection
       async_ws_log_e("Failed to allocate");
-      sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+      sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
       return;
     }
   }
@@ -1522,7 +1529,7 @@ void AsyncWebServerRequest::redirect(const char *url, int code) {
     // beginResponse could not allocate: send() would dereference a null
     // response, so abort the request instead.
     async_ws_log_e("Failed to allocate");
-    sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
     return;
   }
   response->addHeader(T_LOCATION, url);
@@ -1604,7 +1611,7 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
     // beginResponse could not allocate: the switch below would dereference
     // a null response, so abort the request instead.
     async_ws_log_e("Failed to allocate");
-    sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
     return;
   }
 
@@ -1620,7 +1627,7 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
       } else {
         async_ws_log_e("Failed to allocate");
         delete r;
-        sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+        sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
         return;
       }
 
@@ -1635,7 +1642,7 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
       const AsyncWebServer::DigestAuthContext *digest = _server->_digestAuthContext();
       if (digest == nullptr) {
         delete r;
-        sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+        sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
         return;
       }
       const String nonce = generateDigestNonce(digest->secret, millis());
@@ -1651,7 +1658,7 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
         if (!header.reserve(len)) {
           async_ws_log_e("Failed to allocate");
           delete r;
-          sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+          sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
           return;
         }
         header.concat(T_DIGEST_);
@@ -1669,7 +1676,7 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
       } else {
         async_ws_log_e("Failed to allocate");
         delete r;
-        sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+        sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
         return;
       }
       break;

@@ -81,6 +81,8 @@ static constexpr const char T_HTTP_100_CONT[] = "HTTP/1.1 100 Continue\r\n\r\n";
 // Kept as a literal so emitting it cannot itself fail an allocation.
 static constexpr const char T_HTTP_503_HEAD[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n";
 static constexpr const char T_HTTP_400_HEAD[] = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
+// Ends a raw head for sendRawResponse(), so the client need not wait for our close
+static constexpr const char T_CONTENT_LENGTH_0[] = "Content-Length: 0\r\n\r\n";
 static constexpr const char T_id__[] = "id: ";
 static constexpr const char T_IMS[] = "If-Modified-Since";
 static constexpr const char T_INM[] = "If-None-Match";

@@ -154,7 +154,7 @@ bool AsyncStaticWebHandler::_getFile(AsyncWebServerRequest *request) const {
   if (_tempPath == NULL) {
     async_ws_log_e("Failed to allocate");
     request->_tempFile.close();
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
     return false;
   }
   snprintf_P(_tempPath, pathLen + 1, PSTR("%s"), path.c_str());
@@ -225,7 +225,7 @@ void AsyncStaticWebHandler::handleRequest(AsyncWebServerRequest *request) {
     if (hadPath && !filename.length()) {
       async_ws_log_e("Failed to allocate");
       request->_tempFile.close();
-      request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+      request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
       return;
     }
   }
@@ -291,7 +291,7 @@ void AsyncStaticWebHandler::handleRequest(AsyncWebServerRequest *request) {
 
   if (!response) {
     async_ws_log_e("Failed to allocate");
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
     return;
   }
 

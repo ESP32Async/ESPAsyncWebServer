@@ -1458,7 +1458,7 @@ void AsyncWebSocket::handleRequest(AsyncWebServerRequest *request) {
     AsyncWebServerResponse *response = request->beginResponse(400);
     if (!response) {
       async_ws_log_e("Failed to allocate");
-      request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+      request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
       return;
     }
     response->addHeader(WS_STR_VERSION, T_13);
@@ -1469,7 +1469,7 @@ void AsyncWebSocket::handleRequest(AsyncWebServerRequest *request) {
   AsyncWebServerResponse *response = new (std::nothrow) AsyncWebSocketResponse(key->value(), this);
   if (response == NULL) {
     async_ws_log_e("Failed to allocate");
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
     return;
   }
   if (!response->_sourceValid()) {
@@ -1477,7 +1477,7 @@ void AsyncWebSocket::handleRequest(AsyncWebServerRequest *request) {
     // memory): fail the upgrade instead of sending an invalid handshake.
     async_ws_log_e("Failed to allocate");
     delete response;
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
     return;
   }
   if (request->hasHeader(WS_STR_PROTOCOL)) {
@@ -1547,7 +1547,7 @@ void AsyncWebSocketResponse::_respond(AsyncWebServerRequest *request) {
   if (_state == RESPONSE_FAILED) {
     // Sec-WebSocket-Accept could not be computed in the constructor: refuse
     // the upgrade instead of doing a bare close.
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
     return;
   }
   String out;
@@ -1556,7 +1556,7 @@ void AsyncWebSocketResponse::_respond(AsyncWebServerRequest *request) {
     // corrupted handshake.
     async_ws_log_e("Failed to allocate");
     _state = RESPONSE_FAILED;
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
     return;
   }
   // unbind client's onAck callback from AsyncWebServerRequest's, we will destroy it on next callback and steal the client,
