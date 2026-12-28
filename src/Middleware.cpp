@@ -272,7 +272,8 @@ void AsyncCorsMiddleware::run(AsyncWebServerRequest *request, ArMiddlewareNext n
 bool AsyncRateLimitMiddleware::isRequestAllowed(uint32_t &retryAfterSeconds) {
   uint32_t now = millis();
 
-  while (!_requestTimes.empty() && _requestTimes.front() <= now - _windowSizeMillis) {
+  // Compare ages: "now - _windowSizeMillis" wraps around while millis() is smaller than the window
+  while (!_requestTimes.empty() && now - _requestTimes.front() >= _windowSizeMillis) {
     _requestTimes.pop_front();
   }
 
