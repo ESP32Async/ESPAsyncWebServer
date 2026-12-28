@@ -343,6 +343,10 @@ AsyncAbstractResponse::AsyncAbstractResponse(AwsTemplateProcessor callback) : _c
 }
 
 void AsyncAbstractResponse::_respond(AsyncWebServerRequest *request) {
+  if (!request->version()) {
+    // HTTP/1.0 does not know chunked encoding: closing the connection marks the end of the body
+    _chunked = false;
+  }
   addHeader(T_Connection, T_close, false);
   if (!_assembleHead(_assembled_headers, request->version())) {
     // Head assembly ran out of memory: fail the response instead of sending
@@ -497,7 +501,7 @@ size_t AsyncAbstractResponse::write_send_buffs(AsyncWebServerRequest *request, s
         // - with a known content-length (example: Json response), in that case we pass the remaining length if lower than tcp_win
         // - or with unknown content-length (see LargeResponse example, like ESP32Cam with streaming), in that case we just fill as much as tcp_win allows
         size_t maxLen = std::min(_send_buffer->size(), tcp_win);
-        if (_contentLength) {
+        if (_contentLength && !_callback) {  // with a template processor, _contentLength is the length of the source, not of the output
           maxLen = _contentLength > _sentLength ? std::min(maxLen, _contentLength - _sentLength) : 0;
         }
 
