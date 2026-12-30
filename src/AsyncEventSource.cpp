@@ -452,7 +452,7 @@ void AsyncEventSource::handleRequest(AsyncWebServerRequest *request) {
   AsyncWebServerResponse *response = new (std::nothrow) AsyncEventSourceResponse(this);
   if (!response) {
     async_ws_log_e("Failed to allocate");
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
+    request->sendEmptyResponse(503);
     return;
   }
   request->send(response);
@@ -489,7 +489,7 @@ void AsyncEventSourceResponse::_respond(AsyncWebServerRequest *request) {
     // corrupted head.
     async_ws_log_e("Failed to allocate");
     _state = RESPONSE_FAILED;
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
+    request->sendEmptyResponse(503);
     return;
   }
   uint32_t lastId = 0;
@@ -502,7 +502,7 @@ void AsyncEventSourceResponse::_respond(AsyncWebServerRequest *request) {
   if (!_client) {
     async_ws_log_e("Failed to allocate");
     _state = RESPONSE_FAILED;
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD, true);
+    request->sendEmptyResponse(503);
     return;
   }
   // add(), not write(): ESPAsyncTCP's write() reports 0 if the flush fails,

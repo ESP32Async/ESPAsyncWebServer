@@ -646,11 +646,11 @@ private:
   void _leaveCloseToClient();
 
   bool _parseReqHead();
-  // return the raw response to stop the request with, or nullptr to continue
-  const char *_parseReqHeader();
-  const char *_parseLine();
-  const char *_parsePlainPostChar(uint8_t data);
-  const char *_parseMultipartPostByte(uint8_t data, bool last);
+  // return the status code to end the request with, or 0 to continue
+  int _parseReqHeader();
+  int _parseLine();
+  int _parsePlainPostChar(uint8_t data);
+  int _parseMultipartPostByte(uint8_t data, bool last);
   bool _parseDispositionParams(const String &line);
   void _addGetParams(const String &params);
 
@@ -1014,19 +1014,28 @@ public:
   }
 
   /**
-     * @brief Best-effort fixed error head for the client before ending the connection (out of memory).
-     * Marks the request as sent, writes a pre-assembled literal head (503 Service Unavailable and
-     * "Connection: close" by default, so it cannot itself fail an allocation), then closes the connection.
-     * Must only be used while nothing has been queued on the TCP connection yet.
-     *
-     * @param response Pointer to the response head to write as a NUL-terminated C string.
-     * @param addContentLength Add "Content-Length: 0" to the head, which must have no length of its own;
-     * the request is then freed and the connection left for the client to close.
-     * @warning ASYNC_WRITE_FLAG_COPY is not used, so the buffer could be written by reference:
-     * `response` must point to data that stays valid until the head has actually been
-     * transmitted (i.e. it must outlive the call, e.g. a string literal or static memory).
+   * @brief Sends a complete, pre-assembled response and ends the request.
+   * Must only be used while nothing has been queued on the TCP connection yet. The response must fit
+   * in the connection's send buffer: anything beyond that is dropped and the connection closed.
+   *
+   * @param response The status line, headers and any body, as a NUL-terminated C string. It is copied.
+   * @param expectClientClose Leave the connection for the client to close, instead of closing it here.
+   * Set this only if the client can tell where the response ends, normally from a Content-Length header.
+   * @warning The request may be destroyed before this returns.
    */
-  void sendRawResponse(const char *response, bool addContentLength = false);
+  void sendRawResponse(const char *response, bool expectClientClose = false);
+
+  /**
+   * @brief Sends a response with no body and ends the request, releasing the connection immediately.
+   * Allocates no response object, so it suits reporting an allocation failure. Any response already
+   * passed to send() is discarded, and default headers and headers added by middleware are not sent:
+   * use send(code) if they are needed.
+   * Must only be used while nothing has been queued on the TCP connection yet.
+   *
+   * @param code HTTP status code. Must be one that permits "Content-Length: 0": not 1xx, 204 or 304.
+   * @warning The request may be destroyed before this returns.
+   */
+  void sendEmptyResponse(int code);
 
   /**
    * @brief Aborts the request and close the client (RST).
