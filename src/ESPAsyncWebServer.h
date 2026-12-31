@@ -91,6 +91,8 @@
 
 #include "./literals.h"
 
+#define ESPASYNCWEBSERVER_HAS_GENA_METHODS 1
+
 // See https://github.com/ESP32Async/ESPAsyncWebServer/commit/3d3456e9e81502a477f6498c44d0691499dda8f9#diff-646b25b11691c11dce25529e3abce843f0ba4bd07ab75ec9eee7e72b06dbf13fR388-R392
 // This setting slowdown chunk serving but avoids crashing or deadlocks in the case where slow chunk responses are created, like file serving form SD Card
 #ifndef ASYNCWEBSERVER_USE_CHUNK_INFLIGHT
@@ -259,12 +261,6 @@ enum AsyncWebRequestMethodType : uint32_t {
   // HTTP_CHECKOUT
   // HTTP_MERGE
 
-  /* upnp */
-  // HTTP_MSEARCH
-  // HTTP_NOTIFY
-  // HTTP_SUBSCRIBE
-  // HTTP_UNSUBSCRIBE
-
   /* RFC-5789 */
   HTTP_PATCH = 1u << 20,
   HTTP_PURGE = 1u << 21,
@@ -276,8 +272,9 @@ enum AsyncWebRequestMethodType : uint32_t {
   HTTP_LINK = 1u << 22,
   HTTP_UNLINK = 1u << 23,
 
-  /* RFC 10008 */
-  HTTP_QUERY = 1u << 24,
+#define ESPASYNC_METHOD_BIT(name, bit, text) HTTP_##name = 1u << bit,
+  ESPASYNCWEBSERVER_EXTENDED_METHODS(ESPASYNC_METHOD_BIT)
+#undef ESPASYNC_METHOD_BIT
 
   /* icecast */
   // HTTP_SOURCE
@@ -327,6 +324,18 @@ public:
   // Super cool feature: integration with platform `http_method` enum
 #ifdef ASYNCWEBSERVER_HTTP_METHOD_INTEGRATION
 
+// Older http_parser headers omit QUERY or some UPnP verbs. A missing
+// external enumerator must never map to another method by ordinal.
+#define ESPASYNC_EXTERNAL_CHECK(name, bit, text)                                                          \
+  template<typename T> static constexpr auto is_##name(T value, int)->decltype(value == T::HTTP_##name) { \
+    return value == T::HTTP_##name;                                                                       \
+  }                                                                                                       \
+  template<typename T> static constexpr bool is_##name(T, ...) {                                          \
+    return false;                                                                                         \
+  }
+  ESPASYNCWEBSERVER_EXTENDED_METHODS(ESPASYNC_EXTERNAL_CHECK)
+#undef ESPASYNC_EXTERNAL_CHECK
+
 // Conversion function for integration with external libraries.
 // Horrible ternary implementation for C++11 compatibility.
 #define MAP_EXTERNAL_TERNARY(x) (t == http_method::x) ? static_cast<uint32_t>(WebRequestMethod::x)
@@ -355,9 +364,9 @@ public:
       : MAP_EXTERNAL_TERNARY(HTTP_PURGE)
       : MAP_EXTERNAL_TERNARY(HTTP_LINK)
       : MAP_EXTERNAL_TERNARY(HTTP_UNLINK)
-#if defined(HTTP_PARSER_HAS_QUERY)
-      : MAP_EXTERNAL_TERNARY(HTTP_QUERY)
-#endif
+#define ESPASYNC_EXTERNAL_MAP(name, bit, text) : is_##name(t, 0) ? static_cast<uint32_t>(WebRequestMethod::HTTP_##name)
+          ESPASYNCWEBSERVER_EXTENDED_METHODS(ESPASYNC_EXTERNAL_MAP)
+#undef ESPASYNC_EXTERNAL_MAP
 #if defined(HTTP_ANY)
       : (t == HTTP_ANY) ? static_cast<uint32_t>(WebRequestMethod::HTTP_INVALID) - 1
 #endif
