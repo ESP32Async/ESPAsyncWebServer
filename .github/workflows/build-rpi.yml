@@ -2,6 +2,10 @@
 
 name: Build (RPI)
 
+env:
+  PIO_ENV: ci-raspberrypi
+  PIO_BOARDS: "rpipicow rpipico2w"
+
 on:
   workflow_dispatch:
   push:
@@ -64,12 +68,6 @@ jobs:
   platformio-rpi:
     name: RPI (pio)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        board:
-          - rpipicow
-          - rpipico2w
 
     steps:
       - name: Checkout
@@ -83,7 +81,12 @@ jobs:
         with:
           version: "latest"
           enable-cache: true
-          cache-dependency-glob: .github/workflows/build-*.yml
+          cache-dependency-glob: .github/workflows/build-rpi.yml
+      - name: Cache PlatformIO home
+        uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV }}-${{ hashFiles('platformio.ini', '.github/workflows/build-rpi.yml') }}
       - name: Install platformio
         run: |
           uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip
@@ -92,9 +95,18 @@ jobs:
         env:
           PLATFORMIO_BUILD_CACHE_DIR: ${{ runner.temp }}/platformio-build-cache
         run: |
-          for i in `ls examples/arduino`; do
-            echo "============================================================="
-            echo "Building examples/arduino/$i..."
-            echo "============================================================="
-            PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD=${{ matrix.board }} pio run -e ci-raspberrypi
+          build_failed=0
+          read -r -a boards <<< "$PIO_BOARDS"
+          for board in "${boards[@]}"; do
+            for i in `ls examples/arduino`; do
+              echo "============================================================="
+              echo "Building examples/arduino/$i for $board..."
+              echo "============================================================="
+              if ! PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD="$board" pio run -e "$PIO_ENV"; then
+                echo "Build failed for examples/arduino/$i on $board."
+                build_failed=1
+                break
+              fi
+            done
           done
+          exit "$build_failed"

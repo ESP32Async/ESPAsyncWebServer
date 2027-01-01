@@ -2,6 +2,17 @@
 
 name: Build (ESP32)
 
+env:
+  PIO_ENV_ARDUINO_2: ci-arduino-2
+  PIO_EXTRA_ENVS_ARDUINO_2: ci-arduino-2-esp-idf-log
+  PIO_BOARDS_ARDUINO_2: "esp32dev esp32-s2-saola-1 esp32-s3-devkitc-1 esp32-c3-devkitc-02"
+  PIO_ENV_ARDUINO_3: ci-arduino-3
+  PIO_EXTRA_ENVS_ARDUINO_3: ci-arduino-3-esp-idf-log
+  PIO_BOARDS_ARDUINO_3: "esp32dev esp32-s2-saola-1 esp32-s3-devkitc-1 esp32-c3-devkitc-02 esp32-c6-devkitc-1 esp32-h2-devkitm-1 esp32-p4"
+  PIO_ENV_ARDUINO_4: ci-arduino-4
+  PIO_EXTRA_ENVS_ARDUINO_4: "ci-arduino-4-esp-idf-log ci-latest-asynctcp ci-no-json ci-no-chunk-inflight ci-regex"
+  PIO_BOARDS_ARDUINO_4: "esp32dev esp32-s2-saola-1 esp32-s3-devkitc-1 esp32-c3-devkitc-02 esp32-c6-devkitc-1 esp32-h2-devkitm-1 esp32-p4"
+
 on:
   workflow_dispatch:
   push:
@@ -88,14 +99,6 @@ jobs:
   platformio-esp32-arduino2:
     name: ESP32 (pio) - Arduino 2
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        board:
-          - esp32dev
-          - esp32-s2-saola-1
-          - esp32-s3-devkitc-1
-          - esp32-c3-devkitc-02
 
     steps:
       - name: Checkout
@@ -109,7 +112,12 @@ jobs:
         with:
           version: "latest"
           enable-cache: true
-          cache-dependency-glob: .github/workflows/build-*.yml
+          cache-dependency-glob: .github/workflows/build-esp32.yml
+      - name: Cache PlatformIO home
+        uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV_ARDUINO_2 }}-${{ hashFiles('platformio.ini', '.github/workflows/build-esp32.yml') }}
       - name: Install platformio
         run: |
           uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip
@@ -118,27 +126,38 @@ jobs:
         env:
           PLATFORMIO_BUILD_CACHE_DIR: ${{ runner.temp }}/platformio-build-cache
         run: |
-          for i in `ls examples/arduino`; do
-            echo "============================================================="
-            echo "Building examples/arduino/$i..."
-            echo "============================================================="
-            PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD=${{ matrix.board }} pio run -e ci-arduino-2
+          build_failed=0
+          build_examples() {
+            local board="$1"
+            local env="$2"
+            for i in `ls examples/arduino`; do
+              echo "============================================================="
+              echo "Building examples/arduino/$i for $board ($env)..."
+              echo "============================================================="
+              if ! PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD="$board" pio run -e "$env"; then
+                echo "Build failed for examples/arduino/$i on $board ($env)."
+                return 1
+              fi
+            done
+          }
+
+          read -r -a boards <<< "$PIO_BOARDS_ARDUINO_2"
+          for board in "${boards[@]}"; do
+            if ! build_examples "$board" "$PIO_ENV_ARDUINO_2"; then
+              build_failed=1
+            fi
           done
+          read -r -a extra_envs <<< "$PIO_EXTRA_ENVS_ARDUINO_2"
+          for env in "${extra_envs[@]}"; do
+            if ! build_examples esp32dev "$env"; then
+              build_failed=1
+            fi
+          done
+          exit "$build_failed"
 
   platformio-esp32-arduino-3:
     name: ESP32 (pio) - Arduino 3
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        board:
-          - esp32dev
-          - esp32-s2-saola-1
-          - esp32-s3-devkitc-1
-          - esp32-c3-devkitc-02
-          - esp32-c6-devkitc-1
-          - esp32-h2-devkitm-1
-          - esp32-p4
 
     steps:
       - name: Checkout
@@ -152,7 +171,13 @@ jobs:
         with:
           version: "latest"
           enable-cache: true
-          cache-dependency-glob: .github/workflows/build-*.yml
+          cache-dependency-glob: .github/workflows/build-esp32.yml
+          save-cache: false
+      - name: Cache PlatformIO home
+        uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV_ARDUINO_3 }}-${{ hashFiles('platformio.ini', '.github/workflows/build-esp32.yml') }}
       - name: Install platformio
         run: |
           uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip
@@ -161,28 +186,39 @@ jobs:
         env:
           PLATFORMIO_BUILD_CACHE_DIR: ${{ runner.temp }}/platformio-build-cache
         run: |
-          for i in `ls examples/arduino`; do
-            echo "============================================================="
-            echo "Building examples/arduino/$i..."
-            echo "============================================================="
-            PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD=${{ matrix.board }} pio run -e ci-arduino-3
+          build_failed=0
+          build_examples() {
+            local board="$1"
+            local env="$2"
+            for i in `ls examples/arduino`; do
+              echo "============================================================="
+              echo "Building examples/arduino/$i for $board ($env)..."
+              echo "============================================================="
+              if ! PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD="$board" pio run -e "$env"; then
+                echo "Build failed for examples/arduino/$i on $board ($env)."
+                return 1
+              fi
+            done
+          }
+
+          read -r -a boards <<< "$PIO_BOARDS_ARDUINO_3"
+          for board in "${boards[@]}"; do
+            if ! build_examples "$board" "$PIO_ENV_ARDUINO_3"; then
+              build_failed=1
+            fi
           done
+          read -r -a extra_envs <<< "$PIO_EXTRA_ENVS_ARDUINO_3"
+          for env in "${extra_envs[@]}"; do
+            if ! build_examples esp32dev "$env"; then
+              build_failed=1
+            fi
+          done
+          exit "$build_failed"
 
 
   platformio-esp32-arduino-4:
     name: ESP32 (pio) - Arduino 4
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        board:
-          - esp32dev
-          - esp32-s2-saola-1
-          - esp32-s3-devkitc-1
-          - esp32-c3-devkitc-02
-          - esp32-c6-devkitc-1
-          - esp32-h2-devkitm-1
-          - esp32-p4
 
     steps:
       - name: Checkout
@@ -196,7 +232,13 @@ jobs:
         with:
           version: "latest"
           enable-cache: true
-          cache-dependency-glob: .github/workflows/build-*.yml
+          cache-dependency-glob: .github/workflows/build-esp32.yml
+          save-cache: false
+      - name: Cache PlatformIO home
+        uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV_ARDUINO_4 }}-${{ hashFiles('platformio.ini', '.github/workflows/build-esp32.yml') }}
       - name: Install platformio
         run: |
           uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip
@@ -205,52 +247,32 @@ jobs:
         env:
           PLATFORMIO_BUILD_CACHE_DIR: ${{ runner.temp }}/platformio-build-cache
         run: |
-          for i in `ls examples/arduino`; do
-            echo "============================================================="
-            echo "Building examples/arduino/$i..."
-            echo "============================================================="
-            PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD=${{ matrix.board }} pio run -e ci-arduino-4
+          build_failed=0
+          build_examples() {
+            local board="$1"
+            local env="$2"
+            for i in `ls examples/arduino`; do
+              echo "============================================================="
+              echo "Building examples/arduino/$i for $board ($env)..."
+              echo "============================================================="
+              if ! PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD="$board" pio run -e "$env"; then
+                echo "Build failed for examples/arduino/$i on $board ($env)."
+                return 1
+              fi
+            done
+          }
+
+          read -r -a boards <<< "$PIO_BOARDS_ARDUINO_4"
+          for board in "${boards[@]}"; do
+            if ! build_examples "$board" "$PIO_ENV_ARDUINO_4"; then
+              build_failed=1
+            fi
           done
 
-  platformio-specific-envs:
-    name: ESP32 (pio) - Specific Envs
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        env:
-          - ci-latest-asynctcp
-          - ci-no-json
-          - ci-no-chunk-inflight
-          - ci-arduino-2-esp-idf-log
-          - ci-arduino-3-esp-idf-log
-          - ci-arduino-4-esp-idf-log
-          - ci-regex
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-      - name: Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          version: "latest"
-          enable-cache: true
-          cache-dependency-glob: .github/workflows/build-*.yml
-      - name: Install platformio
-        run: |
-          uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip
-
-      - name: Build Arduino Examples
-        env:
-          PLATFORMIO_BUILD_CACHE_DIR: ${{ runner.temp }}/platformio-build-cache
-        run: |
-          for i in `ls examples/arduino`; do
-            echo "============================================================="
-            echo "Building examples/arduino/$i..."
-            echo "============================================================="
-            PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD=esp32dev pio run -e ${{ matrix.env }}
+          read -r -a extra_envs <<< "$PIO_EXTRA_ENVS_ARDUINO_4"
+          for env in "${extra_envs[@]}"; do
+            if ! build_examples esp32dev "$env"; then
+              build_failed=1
+            fi
           done
+          exit "$build_failed"
