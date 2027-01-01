@@ -1315,15 +1315,11 @@ void AsyncWebServerRequest::sendRawResponse(const char *response, bool expectCli
 }
 
 void AsyncWebServerRequest::sendEmptyResponse(int code) {
-  // Pieced together because snprintf_P() links in all of stdio on ESP8266, about 5 KB
   char response[96];  // fits any int and the longest reason phrase (31)
-  strcpy_P(response, PSTR("HTTP/1.1 "));
-  itoa(code, response + strlen(response), 10);
-  strcat_P(response, PSTR(" "));
-  strcat_P(response, reinterpret_cast<const char *>(AsyncWebServerResponse::responseCodeToString(code)));
-  strcat_P(response, PSTR("\r\nConnection: close\r\n"));
-  strcat(response, T_Content_Length);
-  strcat_P(response, PSTR(": 0\r\n\r\n"));
+  snprintf_P(
+    response, sizeof(response), PSTR("HTTP/1.1 %d %s\r\nConnection: close\r\n%s: 0\r\n\r\n"), code,
+    reinterpret_cast<const char *>(AsyncWebServerResponse::responseCodeToString(code)), T_Content_Length
+  );
   sendRawResponse(response, true);
 }
 
