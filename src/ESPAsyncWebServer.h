@@ -91,8 +91,6 @@
 
 #include "./literals.h"
 
-#define ESPASYNCWEBSERVER_HAS_GENA_METHODS 1
-
 // See https://github.com/ESP32Async/ESPAsyncWebServer/commit/3d3456e9e81502a477f6498c44d0691499dda8f9#diff-646b25b11691c11dce25529e3abce843f0ba4bd07ab75ec9eee7e72b06dbf13fR388-R392
 // This setting slowdown chunk serving but avoids crashing or deadlocks in the case where slow chunk responses are created, like file serving form SD Card
 #ifndef ASYNCWEBSERVER_USE_CHUNK_INFLIGHT
@@ -329,27 +327,9 @@ public:
   // Super cool feature: integration with platform `http_method` enum
 #ifdef ASYNCWEBSERVER_HTTP_METHOD_INTEGRATION
 
-private:
-  // Platform parsers can omit individual methods or assign different ordinals.
-#define CHECK_OPTIONAL_METHOD(name)                                                                \
-  template<typename T> static constexpr auto is_##name(T value, int)->decltype(value == T::name) { \
-    return value == T::name;                                                                       \
-  }                                                                                                \
-  template<typename T> static constexpr bool is_##name(T, ...) {                                   \
-    return false;                                                                                  \
-  }
-  CHECK_OPTIONAL_METHOD(HTTP_QUERY)
-  CHECK_OPTIONAL_METHOD(HTTP_SUBSCRIBE)
-  CHECK_OPTIONAL_METHOD(HTTP_UNSUBSCRIBE)
-  CHECK_OPTIONAL_METHOD(HTTP_NOTIFY)
-  CHECK_OPTIONAL_METHOD(HTTP_MSEARCH)
-#undef CHECK_OPTIONAL_METHOD
-
-public:
 // Conversion function for integration with external libraries.
 // Horrible ternary implementation for C++11 compatibility.
 #define MAP_EXTERNAL_TERNARY(x) (t == http_method::x) ? static_cast<uint32_t>(WebRequestMethod::x)
-#define MAP_OPTIONAL_TERNARY(x) is_##x(t, 0) ? static_cast<uint32_t>(WebRequestMethod::x)
   constexpr static inline uint32_t map_http_method(http_method t) {
     return MAP_EXTERNAL_TERNARY(HTTP_DELETE)
       : MAP_EXTERNAL_TERNARY(HTTP_GET)
@@ -371,22 +351,23 @@ public:
       : MAP_EXTERNAL_TERNARY(HTTP_REBIND)
       : MAP_EXTERNAL_TERNARY(HTTP_UNBIND)
       : MAP_EXTERNAL_TERNARY(HTTP_ACL)
+      : MAP_EXTERNAL_TERNARY(HTTP_SUBSCRIBE)
+      : MAP_EXTERNAL_TERNARY(HTTP_UNSUBSCRIBE)
+      : MAP_EXTERNAL_TERNARY(HTTP_NOTIFY)
+      : MAP_EXTERNAL_TERNARY(HTTP_MSEARCH)
       : MAP_EXTERNAL_TERNARY(HTTP_PATCH)
       : MAP_EXTERNAL_TERNARY(HTTP_PURGE)
       : MAP_EXTERNAL_TERNARY(HTTP_LINK)
       : MAP_EXTERNAL_TERNARY(HTTP_UNLINK)
-      : MAP_OPTIONAL_TERNARY(HTTP_QUERY)
-      : MAP_OPTIONAL_TERNARY(HTTP_SUBSCRIBE)
-      : MAP_OPTIONAL_TERNARY(HTTP_UNSUBSCRIBE)
-      : MAP_OPTIONAL_TERNARY(HTTP_NOTIFY)
-      : MAP_OPTIONAL_TERNARY(HTTP_MSEARCH)
+#if defined(HTTP_PARSER_HAS_QUERY)
+      : MAP_EXTERNAL_TERNARY(HTTP_QUERY)
+#endif
 #if defined(HTTP_ANY)
       : (t == HTTP_ANY) ? static_cast<uint32_t>(WebRequestMethod::HTTP_INVALID) - 1
 #endif
                         : static_cast<uint32_t>(WebRequestMethod::HTTP_INVALID);
   }
 #undef MAP_EXTERNAL_TERNARY
-#undef MAP_OPTIONAL_TERNARY
 
   constexpr WebRequestMethodComposite(http_method m) : mask(map_http_method(m)){};
 #endif
