@@ -263,7 +263,7 @@ void AsyncStaticWebHandler::handleRequest(AsyncWebServerRequest *request) {
       size_t fileSize = request->_tempFile.size();
       etagValue = static_cast<uint32_t>(fileSize);
     }
-    // RFC9110 Section-8.8.3: Value of the ETag response must be enclosed in double quotes
+    // RFC 9110 Section-8.8.3: Value of the ETag response must be enclosed in double quotes
     snprintf(etag, sizeof(etag), "\"%08" PRIx32 "\"", etagValue);
   } else {
     etag[0] = '\0';

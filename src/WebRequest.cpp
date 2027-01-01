@@ -380,7 +380,7 @@ void AsyncWebServerRequest::_parseChunkedBytes(uint8_t *buf, size_t len) {
       // That should not be a problem because we do not attach
       // any semantic meaning to chunks.  That might change if
       // we were to support chunk extensions, but that seems
-      // unlikely since RFC9112 suggests that they are only
+      // unlikely since RFC 9112 suggests that they are only
       // useful for very specialized purposes.
       size_t curLen = std::min(_chunkSize - _chunkOffset, len - i);
 
@@ -1839,10 +1839,10 @@ const char *methodToString(WebRequestMethod method) {
     case AsyncWebRequestMethod::HTTP_REBIND:    return T_REBIND;
     case AsyncWebRequestMethod::HTTP_UNBIND:    return T_UNBIND;
     case AsyncWebRequestMethod::HTTP_ACL:       return T_ACL;
-    /* RFC-5789 */
+    /* RFC 5789 */
     case AsyncWebRequestMethod::HTTP_PATCH: return T_PATCH;
     case AsyncWebRequestMethod::HTTP_PURGE: return T_PURGE;
-    /* RFC-2068, section 19.6.1.2 */
+    /* RFC 2068, section 19.6.1.2 */
     case AsyncWebRequestMethod::HTTP_LINK:   return T_LINK;
     case AsyncWebRequestMethod::HTTP_UNLINK: return T_UNLINK;
     /* RFC 10008 */
