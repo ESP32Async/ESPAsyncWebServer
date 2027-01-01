@@ -272,9 +272,14 @@ enum AsyncWebRequestMethodType : uint32_t {
   HTTP_LINK = 1u << 22,
   HTTP_UNLINK = 1u << 23,
 
-#define ESPASYNC_METHOD_BIT(name, bit, text) HTTP_##name = 1u << bit,
-  ESPASYNCWEBSERVER_EXTENDED_METHODS(ESPASYNC_METHOD_BIT)
-#undef ESPASYNC_METHOD_BIT
+  /* RFC 10008 */
+  HTTP_QUERY = 1u << 24,
+
+  /* UPnP */
+  HTTP_SUBSCRIBE = 1u << 25,
+  HTTP_UNSUBSCRIBE = 1u << 26,
+  HTTP_NOTIFY = 1u << 27,
+  HTTP_MSEARCH = 1u << 28,
 
   /* icecast */
   // HTTP_SOURCE
@@ -324,21 +329,27 @@ public:
   // Super cool feature: integration with platform `http_method` enum
 #ifdef ASYNCWEBSERVER_HTTP_METHOD_INTEGRATION
 
-// Older http_parser headers omit QUERY or some UPnP verbs. A missing
-// external enumerator must never map to another method by ordinal.
-#define ESPASYNC_EXTERNAL_CHECK(name, bit, text)                                                          \
-  template<typename T> static constexpr auto is_##name(T value, int)->decltype(value == T::HTTP_##name) { \
-    return value == T::HTTP_##name;                                                                       \
-  }                                                                                                       \
-  template<typename T> static constexpr bool is_##name(T, ...) {                                          \
-    return false;                                                                                         \
+private:
+  // Platform parsers can omit individual methods or assign different ordinals.
+#define CHECK_OPTIONAL_METHOD(name)                                                                \
+  template<typename T> static constexpr auto is_##name(T value, int)->decltype(value == T::name) { \
+    return value == T::name;                                                                       \
+  }                                                                                                \
+  template<typename T> static constexpr bool is_##name(T, ...) {                                   \
+    return false;                                                                                  \
   }
-  ESPASYNCWEBSERVER_EXTENDED_METHODS(ESPASYNC_EXTERNAL_CHECK)
-#undef ESPASYNC_EXTERNAL_CHECK
+  CHECK_OPTIONAL_METHOD(HTTP_QUERY)
+  CHECK_OPTIONAL_METHOD(HTTP_SUBSCRIBE)
+  CHECK_OPTIONAL_METHOD(HTTP_UNSUBSCRIBE)
+  CHECK_OPTIONAL_METHOD(HTTP_NOTIFY)
+  CHECK_OPTIONAL_METHOD(HTTP_MSEARCH)
+#undef CHECK_OPTIONAL_METHOD
 
+public:
 // Conversion function for integration with external libraries.
 // Horrible ternary implementation for C++11 compatibility.
 #define MAP_EXTERNAL_TERNARY(x) (t == http_method::x) ? static_cast<uint32_t>(WebRequestMethod::x)
+#define MAP_OPTIONAL_TERNARY(x) is_##x(t, 0) ? static_cast<uint32_t>(WebRequestMethod::x)
   constexpr static inline uint32_t map_http_method(http_method t) {
     return MAP_EXTERNAL_TERNARY(HTTP_DELETE)
       : MAP_EXTERNAL_TERNARY(HTTP_GET)
@@ -364,15 +375,18 @@ public:
       : MAP_EXTERNAL_TERNARY(HTTP_PURGE)
       : MAP_EXTERNAL_TERNARY(HTTP_LINK)
       : MAP_EXTERNAL_TERNARY(HTTP_UNLINK)
-#define ESPASYNC_EXTERNAL_MAP(name, bit, text) : is_##name(t, 0) ? static_cast<uint32_t>(WebRequestMethod::HTTP_##name)
-          ESPASYNCWEBSERVER_EXTENDED_METHODS(ESPASYNC_EXTERNAL_MAP)
-#undef ESPASYNC_EXTERNAL_MAP
+      : MAP_OPTIONAL_TERNARY(HTTP_QUERY)
+      : MAP_OPTIONAL_TERNARY(HTTP_SUBSCRIBE)
+      : MAP_OPTIONAL_TERNARY(HTTP_UNSUBSCRIBE)
+      : MAP_OPTIONAL_TERNARY(HTTP_NOTIFY)
+      : MAP_OPTIONAL_TERNARY(HTTP_MSEARCH)
 #if defined(HTTP_ANY)
       : (t == HTTP_ANY) ? static_cast<uint32_t>(WebRequestMethod::HTTP_INVALID) - 1
 #endif
                         : static_cast<uint32_t>(WebRequestMethod::HTTP_INVALID);
   }
 #undef MAP_EXTERNAL_TERNARY
+#undef MAP_OPTIONAL_TERNARY
 
   constexpr WebRequestMethodComposite(http_method m) : mask(map_http_method(m)){};
 #endif

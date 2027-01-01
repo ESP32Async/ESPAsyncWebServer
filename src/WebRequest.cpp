@@ -1808,13 +1808,19 @@ WebRequestMethod stringToMethod(const String &m) {
     return AsyncWebRequestMethod::HTTP_UNBIND;
   } else if (m == T_ACL) {
     return AsyncWebRequestMethod::HTTP_ACL;
+  } else if (m == T_QUERY) {
+    return AsyncWebRequestMethod::HTTP_QUERY;
+  } else if (m == T_SUBSCRIBE) {
+    return AsyncWebRequestMethod::HTTP_SUBSCRIBE;
+  } else if (m == T_UNSUBSCRIBE) {
+    return AsyncWebRequestMethod::HTTP_UNSUBSCRIBE;
+  } else if (m == T_NOTIFY) {
+    return AsyncWebRequestMethod::HTTP_NOTIFY;
+  } else if (m == T_MSEARCH) {
+    return AsyncWebRequestMethod::HTTP_MSEARCH;
+  } else {
+    return AsyncWebRequestMethod::HTTP_INVALID;
   }
-#define ESPASYNC_METHOD_PARSE(name, bit, text) \
-  if (m == T_##name)                           \
-    return AsyncWebRequestMethod::HTTP_##name;
-  ESPASYNCWEBSERVER_EXTENDED_METHODS(ESPASYNC_METHOD_PARSE)
-#undef ESPASYNC_METHOD_PARSE
-  return AsyncWebRequestMethod::HTTP_INVALID;
 }
 
 const char *methodToString(WebRequestMethod method) {
@@ -1847,10 +1853,13 @@ const char *methodToString(WebRequestMethod method) {
     /* RFC-2068, section 19.6.1.2 */
     case AsyncWebRequestMethod::HTTP_LINK:   return T_LINK;
     case AsyncWebRequestMethod::HTTP_UNLINK: return T_UNLINK;
-#define ESPASYNC_METHOD_STRING(name, bit, text) \
-  case AsyncWebRequestMethod::HTTP_##name: return T_##name;
-      ESPASYNCWEBSERVER_EXTENDED_METHODS(ESPASYNC_METHOD_STRING)
-#undef ESPASYNC_METHOD_STRING
+    /* RFC 10008 */
+    case AsyncWebRequestMethod::HTTP_QUERY: return T_QUERY;
+    /* UPnP */
+    case AsyncWebRequestMethod::HTTP_SUBSCRIBE:   return T_SUBSCRIBE;
+    case AsyncWebRequestMethod::HTTP_UNSUBSCRIBE: return T_UNSUBSCRIBE;
+    case AsyncWebRequestMethod::HTTP_NOTIFY:      return T_NOTIFY;
+    case AsyncWebRequestMethod::HTTP_MSEARCH:     return T_MSEARCH;
     // Unsupported
     default: return T_UNKNOWN;
   }
