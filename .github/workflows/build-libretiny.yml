@@ -2,6 +2,10 @@
 
 name: Build (LibreTiny)
 
+env:
+  PIO_ENV: ci-libretiny
+  PIO_BOARDS: "generic-bk7231n-qfn32-tuya generic-rtl8710bn-2mb-788k"
+
 on:
   workflow_dispatch:
   push:
@@ -26,12 +30,6 @@ jobs:
   platformio-libretiny:
     name: LibreTiny (pio)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        board:
-          - generic-bk7231n-qfn32-tuya
-          - generic-rtl8710bn-2mb-788k
 
     steps:
       - name: Checkout
@@ -45,18 +43,32 @@ jobs:
         with:
           version: "latest"
           enable-cache: true
-          cache-dependency-glob: .github/workflows/build-*.yml
+          cache-dependency-glob: .github/workflows/build-libretiny.yml
+      - name: Cache PlatformIO home
+        uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV }}-${{ hashFiles('platformio.ini', '.github/workflows/build-libretiny.yml') }}
       - name: Install platformio
         run: |
           uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip
 
       - name: Build Arduino Examples
         env:
-          PLATFORMIO_BUILD_CACHE_DIR: ${{ runner.temp }}/platformio-build-cache
+          PLATFORMIO_BUILD_CACHE_DIR: ${{ runner.temp }}/platformio-build-cache/${{ env.PIO_ENV }}
         run: |
-          for i in AsyncResponseStream Auth Headers; do
-            echo "============================================================="
-            echo "Building examples/arduino/$i..."
-            echo "============================================================="
-            PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD=${{ matrix.board }} pio run -e ci-libretiny
+          build_failed=0
+          read -r -a boards <<< "$PIO_BOARDS"
+          for board in "${boards[@]}"; do
+            for i in AsyncResponseStream Auth Headers; do
+              echo "============================================================="
+              echo "Building examples/arduino/$i for $board..."
+              echo "============================================================="
+              if ! PLATFORMIO_SRC_DIR=examples/arduino/$i PIO_BOARD="$board" pio run -e "$PIO_ENV"; then
+                echo "Build failed for examples/arduino/$i on $board."
+                build_failed=1
+                break
+              fi
+            done
           done
+          exit "$build_failed"
