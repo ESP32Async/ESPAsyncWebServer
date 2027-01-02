@@ -26,11 +26,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <list>
 #include <memory>
 #include <utility>
-#include <cstdarg>
 
 using namespace asyncsrv;
 
