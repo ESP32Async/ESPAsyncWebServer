@@ -33,8 +33,10 @@
 
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <list>
 #include <memory>
+#include <new>
 
 #if defined(ESP8266) || defined(TARGET_RP2040) || defined(TARGET_RP2350) || defined(PICO_RP2040) || defined(PICO_RP2350)
 #include <Hash.h>
@@ -170,78 +172,49 @@ public:
   }
 };
 
+class AsyncWebSocketClientState;
+
+// A client of an AsyncWebSocket.  Copies share the one client, and keep it alive: once it has
+// disconnected, it sends nothing, status() is never WS_CONNECTED, and, after its disconnect
+// event, server() is null.  A copy may be kept and used from any task for sending, close(),
+// status() and id().  _tempObject and pinfo() are not synchronized.  The pointer client()
+// returns is good as long as this client, and server()'s until the disconnect event ends.
 class AsyncWebSocketClient {
 private:
-  AsyncClient *_client;
-  AsyncWebSocket *_server;
-  uint32_t _clientId;
-  AwsClientStatus _status;
-
-  uint32_t _lastMessageTime;
-  uint32_t _keepAlivePeriod;
-  mutable asyncsrv::mutex_type _queue_lock;
-  std::deque<AsyncWebSocketMessage> _controlQueue;
-  std::deque<AsyncWebSocketMessage> _messageQueue;
-  bool _closeWhenFull = false;
-
-  // A message is dequeued as soon as it's fully add()'ed to the TCP output
-  // buffer -- delivery is TCP's job from that point on, so there's no ack
-  // bookkeeping here. Only one frame is ever being built/added at a time,
-  // shared uniformly between control and data frames: deliberately one set
-  // of fields, not one per queue. All are zero/false when idle.
-  bool _sendingControl{false};  // while non-idle: is the in-flight frame from _controlQueue.front() (true) or _messageQueue.front() (false)?
-  size_t _sent{0};              // data messages only: payload bytes of _messageQueue.front() committed across already-completed frames
-  uint8_t _maskKey[4]{};        // meaningful only while non-idle and the target message is masked
-  size_t _framePayloadLen{0};   // payload length committed to the header of the in-flight frame
-  size_t _frameSent{0};         // bytes of (header+in-flight payload) committed so far for the in-flight frame; 0 when idle
-
-  // The following fields are used to parse incoming frames. They are reset when a frame is fully received.
-  AwsParseState _pstate;
-  AwsFrameInfo _pinfo;
-  std::unique_ptr<uint8_t[]> _pbuffer;  // Payload buffer for torn control frames
-
-  bool _queueControl(uint8_t opcode, const uint8_t *data = nullptr, size_t len = 0, bool mask = false);
-  bool _queueMessage(AsyncWebSocketSharedBuffer buffer, uint8_t opcode = WS_TEXT, bool mask = false);
-  // caller must hold _queue_lock via `lock`; _runQueue may unlock() it (e.g.
-  // before a close() that can synchronously destroy *this) and never touch
-  // `this` again afterward -- callers must do the same once this returns.
-  void _runQueue(asyncsrv::unique_lock_type &lock);
-
-  // this function is called when a text message is received, in order to copy the buffer and place a null terminator at the end of the buffer for easier handling of text messages.
-  // Returns true on success, false on failure (e.g. memory allocation failure)
-  bool _handleDataEvent(uint8_t *data, size_t len, bool endOfPaquet);
-
-  // Internal function to handle a frame from the client.  Header information is stored in _pinfo.
-  bool _handleClientFrame(uint8_t *data, size_t datalen, bool last);
+  friend class AsyncWebSocket;
+  friend class AsyncWebSocketClientPtr;
+  std::shared_ptr<AsyncWebSocketClientState> _state;
 
 public:
-  void *_tempObject;
+  // Only an AsyncWebSocket makes clients
+  class Key {
+    friend class AsyncWebSocket;
+    Key() {}
+  };
+  AsyncWebSocketClient(Key, std::shared_ptr<AsyncWebSocketClientState> state);
+  AsyncWebSocketClient(const AsyncWebSocketClient &) = default;
+  // _tempObject is a reference, so a client cannot be assigned
+  AsyncWebSocketClient &operator=(const AsyncWebSocketClient &) = delete;
 
-  AsyncWebSocketClient(AsyncClient *client, AsyncWebSocket *server);
-  ~AsyncWebSocketClient();
+  // Two are equal when they are the same client: every copy of a client equals the others
+  friend bool operator==(const AsyncWebSocketClient &a, const AsyncWebSocketClient &b) {
+    return a._state == b._state;
+  }
+  friend bool operator!=(const AsyncWebSocketClient &a, const AsyncWebSocketClient &b) {
+    return a._state != b._state;
+  }
+
+  // The same for every copy
+  void *&_tempObject;
 
   // client id increments for the given server
-  uint32_t id() const {
-    return _clientId;
-  }
-  AwsClientStatus status() const {
-    return _status;
-  }
-  AsyncClient *client() {
-    return _client;
-  }
-  const AsyncClient *client() const {
-    return _client;
-  }
-  AsyncWebSocket *server() {
-    return _server;
-  }
-  const AsyncWebSocket *server() const {
-    return _server;
-  }
-  AwsFrameInfo const &pinfo() const {
-    return _pinfo;
-  }
+  uint32_t id() const;
+  AwsClientStatus status() const;
+  AsyncClient *client();
+  const AsyncClient *client() const;
+  AsyncWebSocket *server();
+  const AsyncWebSocket *server() const;
+  AwsFrameInfo const &pinfo() const;
 
   // CloseClientOnQueueFull:
   //
@@ -271,36 +244,26 @@ public:
   // - availableForWrite(clientId)
   //
   // When the queue is full, a message is logged in case it is discarded.
-  void setCloseClientOnQueueFull(bool close) {
-    _closeWhenFull = close;
-  }
-  bool willCloseClientOnQueueFull() const {
-    return _closeWhenFull;
-  }
+  void setCloseClientOnQueueFull(bool close);
+  bool willCloseClientOnQueueFull() const;
 
   IPAddress remoteIP() const;
   uint16_t remotePort() const;
 
-  bool shouldBeDeleted() const {
-    return !_client;
-  }
+  [[deprecated("Disconnected clients leave the list by themselves; use status() instead")]]
+  bool shouldBeDeleted() const;
 
   // control frames
+  // After close(), the only event for this client is WS_EVT_DISCONNECT
   void close(uint16_t code = 0, const char *message = nullptr);
   bool ping(const uint8_t *data = nullptr, size_t len = 0);
 
   // set auto-ping period in seconds. disabled if zero (default)
-  void keepAlivePeriod(uint16_t seconds) {
-    _keepAlivePeriod = seconds * 1000;
-  }
-  uint16_t keepAlivePeriod() {
-    return (uint16_t)(_keepAlivePeriod / 1000);
-  }
+  void keepAlivePeriod(uint16_t seconds);
+  uint16_t keepAlivePeriod();
 
   // data packets
-  bool message(AsyncWebSocketSharedBuffer buffer, uint8_t opcode = WS_TEXT, bool mask = false) {
-    return _queueMessage(buffer, opcode, mask);
-  }
+  bool message(AsyncWebSocketSharedBuffer buffer, uint8_t opcode = WS_TEXT, bool mask = false);
   bool queueIsFull() const;
   size_t queueLen() const;
 
@@ -322,14 +285,6 @@ public:
 
   bool canSend() const;
 
-  // system callbacks (do not call)
-  void _onAck(size_t len, uint32_t time);
-  void _onError(int8_t);
-  void _onPoll();
-  void _onTimeout(uint32_t time);
-  void _onDisconnect();
-  void _onData(void *pbuf, size_t plen);
-
 #ifdef ESP8266
   size_t printf_P(PGM_P formatP, ...) __attribute__((format(printf, 2, 3)));
   bool text(const __FlashStringHelper *message);
@@ -337,19 +292,128 @@ public:
 #endif
 };
 
+// AsyncWebSocket::client(id) must return a reference that keeps its client in scope while it is
+// held, so that no call through it can use a freed client.  AsyncWebSocketClient itself is
+// such a handle, i.e. a shared_ptr to the client state, but the original client(id) API
+// returned an AsyncWebSocketClient *.  This class shims that interface: it wraps a copy of
+// the AsyncWebSocketClient, storing it internally, and provides a pointer-like facade that
+// works as close as possible to a drop-in replacement.
+// Note this does not decay to an AsyncWebSocketClient *, as that would release the reference;
+// so user code that explicitly named that type will need to update.
+class AsyncWebSocketClientPtr {
+public:
+  AsyncWebSocketClientPtr() {}
+  explicit AsyncWebSocketClientPtr(const AsyncWebSocketClient &client) : _client(new(_storage) AsyncWebSocketClient(client)) {}
+  // From a pointer to a client, such as a callback's, or none
+  AsyncWebSocketClientPtr(const AsyncWebSocketClient *client) : _client(client ? new(_storage) AsyncWebSocketClient(*client) : nullptr) {}
+  AsyncWebSocketClientPtr(const AsyncWebSocketClientPtr &other) : _client(other._client ? new(_storage) AsyncWebSocketClient(*other) : nullptr) {}
+  AsyncWebSocketClientPtr &operator=(const AsyncWebSocketClientPtr &other) {
+    if (this != &other) {
+      reset();
+      if (other._client) {
+        _client = new (_storage) AsyncWebSocketClient(*other);
+      }
+    }
+    return *this;
+  }
+  ~AsyncWebSocketClientPtr() {
+    reset();
+  }
+
+  AsyncWebSocketClient *operator->() const {
+    return _client;
+  }
+  AsyncWebSocketClient &operator*() const {
+    return *_client;
+  }
+  explicit operator bool() const {
+    return _client;
+  }
+
+  // Two compare equal when they hold the same client, as its pointers did.  A pointer to a client,
+  // or a null pointer, converts for the comparison.
+  friend bool operator==(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return a.key() == b.key();
+  }
+  friend bool operator!=(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return a.key() != b.key();
+  }
+  friend bool operator<(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return std::less<const void *>()(a.key(), b.key());
+  }
+  friend bool operator>(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return b < a;
+  }
+  friend bool operator<=(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return !(b < a);
+  }
+  friend bool operator>=(const AsyncWebSocketClientPtr &a, const AsyncWebSocketClientPtr &b) {
+    return !(a < b);
+  }
+
+private:
+  friend struct std::hash<AsyncWebSocketClientPtr>;
+
+  // The same for every copy of a client, and distinct between clients
+  const void *key() const {
+    return _client ? _client->_state.get() : nullptr;
+  }
+  void reset() {
+    if (_client) {
+      _client->~AsyncWebSocketClient();
+      _client = nullptr;
+    }
+  }
+
+  alignas(AsyncWebSocketClient) unsigned char _storage[sizeof(AsyncWebSocketClient)];
+  AsyncWebSocketClient *_client = nullptr;  // in _storage, or null for none
+};
+
+namespace std {
+template<> struct hash<AsyncWebSocketClientPtr> {
+  size_t operator()(const AsyncWebSocketClientPtr &client) const noexcept {
+    return hash<const void *>()(client.key());
+  }
+};
+}  // namespace std
+
 using AwsHandshakeHandler = std::function<bool(AsyncWebServerRequest *request)>;
 using AwsEventHandler = std::function<void(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len)>;
 
 // WebServer Handler implementation that plays the role of a socket server
 class AsyncWebSocket : public AsyncWebHandler {
 private:
+  friend class AsyncWebSocketClientState;
+  friend class AsyncWebSocketResponse;
   String _url;
   std::list<AsyncWebSocketClient> _clients;
-  uint32_t _cNextId;
+  uint32_t _nextId;
   AwsEventHandler _eventHandler;
   AwsHandshakeHandler _handshakeHandler;
   bool _enabled;
-  mutable asyncsrv::mutex_type _ws_clients_lock;
+  mutable asyncsrv::mutex_type _clientsLock;
+  // The client whose callback is running: its disconnect is delivered when the callback returns.
+  // One slot is enough because no transport runs one client's callback during another's.
+  // Guarded by _clientsLock.
+  AsyncWebSocketClientState *_inService{nullptr};
+
+  // Put client in service
+  void _beginService(AsyncWebSocketClientState *client);
+  // Take client out of service, and deliver its disconnect if one came meanwhile.
+  // Returns true if it did, so client is no longer listed.
+  bool _endService(AsyncWebSocketClientState *client);
+  // Delivering a disconnect: _unlist() moves the client into gone, under _clientsLock, and
+  // _deliverDisconnect() then reports WS_EVT_DISCONNECT, outside it.
+  void _unlist(AsyncWebSocketClientState *client, std::list<AsyncWebSocketClient> &gone);
+  void _deliverDisconnect(AsyncWebSocketClientState *client, std::list<AsyncWebSocketClient> &gone);
+  uint32_t _takeId() {
+    return _nextId++;
+  }
+  AsyncWebSocketClient *_newClient(AsyncWebServerRequest *request);
+  void _onDisconnect(AsyncWebSocketClientState *client);
+  void _callHandler(AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len);
+  // Calls f once on each listed client, outside _clientsLock.  f may close any client.
+  template<typename F> void _forEachClient(F f);
 
 public:
   typedef enum {
@@ -358,9 +422,12 @@ public:
     PARTIALLY_ENQUEUED = 2,
   } SendStatus;
 
-  explicit AsyncWebSocket(const char *url, AwsEventHandler handler = nullptr) : _url(url), _cNextId(1), _eventHandler(handler), _enabled(true) {}
-  AsyncWebSocket(const String &url, AwsEventHandler handler = nullptr) : _url(url), _cNextId(1), _eventHandler(handler), _enabled(true) {}
-  ~AsyncWebSocket(){};
+  // A copy would share the clients, and close them when it went
+  AsyncWebSocket(const AsyncWebSocket &) = delete;
+  AsyncWebSocket &operator=(const AsyncWebSocket &) = delete;
+  explicit AsyncWebSocket(const char *url, AwsEventHandler handler = nullptr) : _url(url), _nextId(1), _eventHandler(handler), _enabled(true) {}
+  AsyncWebSocket(const String &url, AwsEventHandler handler = nullptr) : _url(url), _nextId(1), _eventHandler(handler), _enabled(true) {}
+  ~AsyncWebSocket();
   const char *url() const {
     return _url.c_str();
   }
@@ -370,11 +437,13 @@ public:
   bool enabled() const {
     return _enabled;
   }
+  // Ignores closing clients, as the *All() sends do
   bool availableForWriteAll();
   bool availableForWrite(uint32_t id);
 
   size_t count() const;
-  AsyncWebSocketClient *client(uint32_t id);
+  // The client with this id, if it is connected
+  AsyncWebSocketClientPtr client(uint32_t id);
   bool hasClient(uint32_t id) {
     return client(id) != nullptr;
   }
@@ -433,13 +502,6 @@ public:
     _handshakeHandler = handler;
   }
 
-  // system callbacks (do not call)
-  uint32_t _getNextId() {
-    return _cNextId++;
-  }
-  AsyncWebSocketClient *_newClient(AsyncWebServerRequest *request);
-  void _handleDisconnect(AsyncWebSocketClient *client);
-  void _handleEvent(AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len);
   bool canHandle(AsyncWebServerRequest *request) const final;
   void handleRequest(AsyncWebServerRequest *request) final;
 
@@ -447,22 +509,23 @@ public:
   AsyncWebSocketMessageBuffer *makeBuffer(size_t size = 0);
   AsyncWebSocketMessageBuffer *makeBuffer(const uint8_t *data, size_t size);
 
-  std::list<AsyncWebSocketClient> &getClients() {
-    return _clients;
-  }
+  // A copy of the list: the clients in it stay usable from any task, and say so once they
+  // disconnect.
+  std::list<AsyncWebSocketClient> getClients() const;
 };
 
 // WebServer response to authenticate the socket and detach the tcp client from the web server request
 class AsyncWebSocketResponse : public AsyncWebServerResponse {
 private:
+  friend class AsyncWebSocket;
   String _content;
   AsyncWebSocket *_server;
   AsyncWebServerRequest *_request;
   // this call back will switch AsyncTCP client to WebSocket
   void _switchClient();
+  AsyncWebSocketResponse(const String &key, AsyncWebSocket *server);
 
 public:
-  AsyncWebSocketResponse(const String &key, AsyncWebSocket *server);
   void _respond(AsyncWebServerRequest *request) override;
   size_t _ack(AsyncWebServerRequest *request, size_t len, uint32_t time) override {
     return 0;

@@ -171,6 +171,51 @@ const uint8_t flash_binary[] PROGMEM = { 0x01, 0x02, 0x03, 0x04 };
 client->binary(flash_binary, 4);
 ```
 
+### Keeping clients
+
+An `AsyncWebSocketClient` is a handle: copies of it share one client, and keep it alive. Once the
+client has disconnected, a copy still answers: `status()` is never `WS_CONNECTED` and sends return
+`false`. `server()` stays set while the `WS_EVT_DISCONNECT` handler runs, and is null after it.
+
+Copies of a client compare equal with `==`. Each copy has an address of its own, so compare
+clients, not pointers to them.
+
+`close()` sends a Close frame, then keeps the connection open until the client answers with its
+own, for at most two seconds, so `WS_EVT_DISCONNECT` follows later, where the connection's events
+run. Until then, `count()`, `availableForWriteAll()` and the `*All()` sends leave the client out.
+
+A send to a client set to close when its queue is full closes the connection instead, with no
+Close frame. Where the transport closes at once, as AsyncTCP does, the disconnect is delivered on
+the calling task before the send returns, inside any handler that made it; elsewhere it follows
+later, where the connection's events run. A client's own disconnect waits until any handler
+running for that client has returned.
+
+Once `close()` has been called, the client's disconnect is the only event left for it: frames
+that have already arrived are not delivered.
+
+- `ws.getClients()` returns a copy of the client list. Iterate it freely; clients connecting or
+  disconnecting meanwhile do not change it. To find in it the client an event handler was passed,
+  compare with `==`: `c == *client`.
+- `ws.client(id)` returns an `AsyncWebSocketClientPtr`, which holds a copy of the client, or
+  none. Use it as a pointer: `if (auto c = ws.client(id)) c->text("hi");`. It compares by client,
+  with another `AsyncWebSocketClientPtr` or with an `AsyncWebSocketClient *`, so it can serve as a
+  key. An `AsyncWebSocketClient *` converts to one, which is how to keep the client a handler was
+  passed. It does not convert back to `AsyncWebSocketClient *`, which would dangle.
+
+A kept client can be used from any task for sending, `close()`, `status()` and `id()`. The rest
+is not synchronized:
+
+- `_tempObject` is one plain pointer, shared by every copy, including the client passed to the
+  event handler. If more than one task uses it, they must agree how, as for any shared variable.
+- `pinfo()` describes the frame being received, and changes as data arrives. Read it in the
+  `WS_EVT_DATA` handler.
+- The `AsyncClient` that `client()` returns lives as long as the client does, but once it has
+  disconnected it does nothing. The pointer `server()` returns is good until the
+  `WS_EVT_DISCONNECT` handler ends.
+
+Clients can be copied but not assigned, because `_tempObject` is a reference. To sort or filter
+the list, use the operations of the `std::list` that `getClients()` returns.
+
 ### Queue full behavior: `setCloseClientOnQueueFull()`
 
 When a client cannot keep up, outgoing WebSocket messages are queued.
