@@ -141,6 +141,10 @@ static constexpr const char T_PURGE[] = "PURGE";
 static constexpr const char T_LINK[] = "LINK";
 static constexpr const char T_UNLINK[] = "UNLINK";
 static constexpr const char T_QUERY[] = "QUERY";
+static constexpr const char T_SUBSCRIBE[] = "SUBSCRIBE";
+static constexpr const char T_UNSUBSCRIBE[] = "UNSUBSCRIBE";
+static constexpr const char T_NOTIFY[] = "NOTIFY";
+static constexpr const char T_MSEARCH[] = "M-SEARCH";
 
 // Req content types
 static constexpr const char T_RCT_HTTP[] = "RCT_HTTP";
