@@ -26,8 +26,8 @@ enum {
   PARSE_REQ_END = 3
 };
 
-// raw response for a request a hook already ended: sendRawResponse() sends nothing
-static constexpr const char REQUEST_ENDED[] = "";
+// parse result for a request a hook already ended: sendEmptyResponse() sends nothing
+static constexpr int REQUEST_ENDED = -1;
 
 enum {
   CHUNK_NONE = 0,   // Body transfer encoding is not chunked
@@ -143,7 +143,7 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
       for (i = 0; i < len; i++) {
         // Check for null characters in header
         if (!str[i]) {
-          sendRawResponse(asyncsrv::T_HTTP_400_HEAD);
+          sendEmptyResponse(400);
           return;
         }
         if (str[i] == '\n') {
@@ -155,7 +155,7 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
         str[len - 1] = 0;
         if (!_temp.reserve(_temp.length() + len)) {
           async_ws_log_e("Failed to allocate");
-          sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+          sendEmptyResponse(503);
           return;
         }
         _temp.concat(str);
@@ -166,12 +166,12 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
         // truncate the header line and desync the parser, so abort instead.
         if (!_temp.concat(str)) {
           async_ws_log_e("Failed to allocate");
-          sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+          sendEmptyResponse(503);
           return;
         }
         _temp.trim();
-        if (const char *response = _parseLine()) {
-          sendRawResponse(response);
+        if (int const code = _parseLine()) {
+          sendEmptyResponse(code);
           return;
         }
         if (_parseState == PARSE_REQ_END) {
@@ -200,8 +200,8 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
         if (needParse) {
           size_t idx;
           for (idx = 0; idx < len; idx++) {
-            if (const char *response = _parseMultipartPostByte(((uint8_t *)buf)[idx], idx == len - 1)) {
-              sendRawResponse(response);
+            if (int const code = _parseMultipartPostByte(((uint8_t *)buf)[idx], idx == len - 1)) {
+              sendEmptyResponse(code);
               return;
             }
             _parsedLength++;
@@ -238,8 +238,8 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
           size_t idx;
           for (idx = 0; idx < len; idx++) {
             _parsedLength++;
-            if (const char *response = _parsePlainPostChar(((uint8_t *)buf)[idx])) {
-              sendRawResponse(response);
+            if (int const code = _parsePlainPostChar(((uint8_t *)buf)[idx])) {
+              sendEmptyResponse(code);
               return;
             }
           }
@@ -262,26 +262,60 @@ void AsyncWebServerRequest::_onPoll() {
   // os_printf("p\n");
   if (_response && _client && _client->canSend()) {
     _response->_ack(this, 0, 0);
+    if (_response->_finished()) {
+      _completeRequest();
+    }
   }
 }
 
 void AsyncWebServerRequest::_onAck(size_t len, uint32_t time) {
   // os_printf("a:%u:%u\n", len, time);
-  if (!_response) {
+  if (!_response || _response->_finished()) {
     return;
   }
 
   std::shared_ptr<AsyncWebServerRequest> self = _this;  // Ensure we stay in scope over the function
 
-  if (!_response->_finished()) {
-    _response->_ack(this, len, time);
-    // recheck if response has just completed, close connection
-    if (_response->_finished()) {
-      _client->close();  // this will trigger _onDisconnect() and object destruction
-    }
+  _response->_ack(this, len, time);
+  if (_response->_finished()) {
+    _completeRequest();
+  }
+}
+
+// Responses write with ASYNC_WRITE_FLAG_COPY, so once one is finished lwIP
+// holds all of it and the request and response can go before any ACK.
+void AsyncWebServerRequest::_completeRequest() {
+  if (_response->_failed()) {
+    return;  // the failure already ended the connection
+  }
+  if (_response->_clientWillClose(_version)) {
+    _leaveCloseToClient();
   } else {
-    // this will close responses that were complete via a single _send() call
-    _client->close();  // this will trigger _onDisconnect() and object destruction
+    _client->close();  // the close ends the body
+  }
+}
+
+// Leaves the connection for the client to close, so that the client, not us,
+// holds TIME_WAIT: lwIP answers no SYN on a TIME_WAIT pcb, which stalls a
+// client that reuses its port.  The client is freed when it disconnects; the
+// rx timeout closes it if the client does not.  Incoming data is acked and
+// dropped, as AsyncClient does with no onData handler.
+void AsyncWebServerRequest::_leaveCloseToClient() {
+  if (_onDisconnectfn) {
+    _onDisconnectfn();  // the request ends here, not at the disconnect
+  }
+  uint32_t const timeout = _server->_httpRxTimeout;
+  AsyncClient *c = clientRelease();  // may destroy this
+  c->onDisconnect(
+    [](void *, AsyncClient *c) {
+      delete c;
+    },
+    nullptr
+  );
+  if (timeout) {
+    c->setRxTimeout(timeout);
+  } else {
+    c->close();  // without a timeout a silent client would hold the slot for good
   }
 }
 
@@ -380,7 +414,7 @@ void AsyncWebServerRequest::_parseChunkedBytes(uint8_t *buf, size_t len) {
       // That should not be a problem because we do not attach
       // any semantic meaning to chunks.  That might change if
       // we were to support chunk extensions, but that seems
-      // unlikely since RFC9112 suggests that they are only
+      // unlikely since RFC 9112 suggests that they are only
       // useful for very specialized purposes.
       size_t curLen = std::min(_chunkSize - _chunkOffset, len - i);
 
@@ -391,7 +425,7 @@ void AsyncWebServerRequest::_parseChunkedBytes(uint8_t *buf, size_t len) {
       if (_contentLength && (curLen > _contentLength || _chunkStartIndex > _contentLength - curLen)) {
         async_ws_log_d("Chunked body exceeds the announced length, aborting");
         _chunkSize = 0;
-        sendRawResponse(asyncsrv::T_HTTP_400_HEAD);
+        sendEmptyResponse(400);
         return;
       }
 
@@ -496,7 +530,7 @@ void AsyncWebServerRequest::_parseChunkedBytes(uint8_t *buf, size_t len) {
         // If there was an error when parsing the chunk length, the
         // rest of the data stream is unreliable: reject the request.
         _chunkSize = 0;
-        sendRawResponse(asyncsrv::T_HTTP_400_HEAD);
+        sendEmptyResponse(400);
         return;
       }
     }
@@ -517,7 +551,7 @@ static inline const char *rtrim_ows(const char *start, const char *end) {
   return end;
 }
 
-const char *AsyncWebServerRequest::_parseReqHeader() {
+int AsyncWebServerRequest::_parseReqHeader() {
   AsyncWebHeader header = AsyncWebHeader::parse(_temp);
 
 #if defined(TARGET_RP2040) || defined(TARGET_RP2350) || defined(PICO_RP2040) || defined(PICO_RP2350) || defined(LIBRETINY) || defined(HOST)
@@ -529,7 +563,7 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
 
   // oom ?
   if (header.parseError() == AsyncWebHeader::ParseError::ALLOC_FAIL) {
-    return asyncsrv::T_HTTP_503_HEAD;
+    return 503;
   }
 
   // header validity ?
@@ -542,7 +576,7 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
       _host = value;
       if (value.length() && !_host.length()) {
         async_ws_log_e("Failed to allocate");
-        return asyncsrv::T_HTTP_503_HEAD;
+        return 503;
       }
     } else if (name.equalsIgnoreCase(T_Content_Type)) {
       _contentType = value.substring(0, value.indexOf(';'));
@@ -550,7 +584,7 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
       // ';': an empty result then means the allocation failed.
       if (value.length() && value[0] != ';' && !_contentType.length()) {
         async_ws_log_e("Failed to allocate");
-        return asyncsrv::T_HTTP_503_HEAD;
+        return 503;
       }
       // Trim _contentType defensively; AsyncWebHeader::parse now strips all
       // leading OWS per RFC 7230, but trim() guards against any future change.
@@ -596,7 +630,7 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
         if (bvdata == nullptr) {
           // No valid boundary parameter found — cannot parse multipart body.
           async_ws_log_d("Missing multipart boundary parameter, aborting");
-          return asyncsrv::T_HTTP_400_HEAD;
+          return 400;
         }
 
         // Strip leading OWS after 'boundary=' — non-RFC but seen in the wild.
@@ -613,7 +647,7 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
           // the full (attacker-controlled) remaining suffix length.
           if (!_boundary.reserve(70)) {
             async_ws_log_e("Failed to allocate");
-            return asyncsrv::T_HTTP_503_HEAD;
+            return 503;
           }
           bool closed = false;
           while (bvdata < end) {
@@ -629,13 +663,13 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
             // CWE-190 / DoS fix: RFC 2046 §5.1 limits boundary strings to 70 characters.
             if (_boundary.length() > 70) {
               async_ws_log_d("Invalid multipart boundary length (%u), aborting", _boundary.length());
-              return asyncsrv::T_HTTP_400_HEAD;
+              return 400;
             }
           }
           if (!closed) {
             // Opening quote was never closed — malformed header.
             async_ws_log_d("Invalid multipart boundary (unterminated quote), aborting");
-            return asyncsrv::T_HTTP_400_HEAD;
+            return 400;
           }
         } else {
           // Token form: value ends at the next ';' or end of string.
@@ -648,7 +682,7 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
           // CWE-190 / DoS fix: RFC 2046 §5.1 limits boundary strings to 70 characters.
           if (bvlen == 0 || bvlen > 70) {
             async_ws_log_d("Invalid multipart boundary length (%u), aborting", (unsigned)bvlen);
-            return asyncsrv::T_HTTP_400_HEAD;
+            return 400;
           }
 #ifdef ESP8266
           {
@@ -673,7 +707,7 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
         // would cause --\r\n to be accepted as a delimiter).
         if (_boundary.length() == 0 || _boundary.length() > 70) {
           async_ws_log_d("Invalid multipart boundary length (%u), aborting", _boundary.length());
-          return asyncsrv::T_HTTP_400_HEAD;
+          return 400;
         }
 
         _isMultipart = true;
@@ -693,14 +727,14 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
         // failed; abort rather than authenticate against a corrupt token.
         if (value.length() && !_authorization.length()) {
           async_ws_log_e("Failed to allocate");
-          return asyncsrv::T_HTTP_503_HEAD;
+          return 503;
         }
         _authMethod = AsyncAuthType::AUTH_OTHER;
       } else {
         String method = value.substring(0, space);
         if (space && !method.length()) {
           async_ws_log_e("Failed to allocate");
-          return asyncsrv::T_HTTP_503_HEAD;
+          return 503;
         }
         if (method.equalsIgnoreCase(T_BASIC)) {
           _authMethod = AsyncAuthType::AUTH_BASIC;
@@ -716,7 +750,7 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
         // after the space: an empty result then means the allocation failed.
         if (value.length() > (size_t)(space + 1) && !_authorization.length()) {
           async_ws_log_e("Failed to allocate");
-          return asyncsrv::T_HTTP_503_HEAD;
+          return 503;
         }
       }
     } else if (name.equalsIgnoreCase(T_UPGRADE) && value.equalsIgnoreCase(T_WS)) {
@@ -779,16 +813,16 @@ const char *AsyncWebServerRequest::_parseReqHeader() {
     }
     _headers.emplace_back(std::move(header));
   }
-  return nullptr;
+  return 0;
 }
 
-const char *AsyncWebServerRequest::_parsePlainPostChar(uint8_t data) {
+int AsyncWebServerRequest::_parsePlainPostChar(uint8_t data) {
   if (data && (char)data != '&') {
     // concat() can fail to allocate; a truncated value would silently corrupt
     // the parameter being parsed, so abort the request instead.
     if (!_temp.concat((char)data)) {
       async_ws_log_e("Failed to allocate");
-      return asyncsrv::T_HTTP_503_HEAD;
+      return 503;
     }
   }
   if (!data || (char)data == '&' || _parsedLength == _contentLength) {
@@ -799,7 +833,7 @@ const char *AsyncWebServerRequest::_parsePlainPostChar(uint8_t data) {
     // corrupt parameter (see issue #500).
     if (_temp.length() && !value.length()) {
       async_ws_log_e("Failed to allocate");
-      return asyncsrv::T_HTTP_503_HEAD;
+      return 503;
     }
     if (!(_temp.charAt(0) == '{') && !(_temp.charAt(0) == '[') && _temp.indexOf('=') > 0) {
       name = _temp.substring(0, _temp.indexOf('='));
@@ -808,7 +842,7 @@ const char *AsyncWebServerRequest::_parsePlainPostChar(uint8_t data) {
       // back empty.  Abort the request instead of storing a corrupt pair.
       if ((_temp.indexOf('=') && !name.length()) || (_temp.length() > (size_t)(_temp.indexOf('=') + 1) && !value.length())) {
         async_ws_log_e("Failed to allocate");
-        return asyncsrv::T_HTTP_503_HEAD;
+        return 503;
       }
     }
     name = urlDecode(name);
@@ -823,7 +857,7 @@ const char *AsyncWebServerRequest::_parsePlainPostChar(uint8_t data) {
     _temp.clear();
 #endif
   }
-  return nullptr;
+  return 0;
 }
 
 bool AsyncWebServerRequest::_handleUploadByte(uint8_t data, bool last) {
@@ -864,7 +898,88 @@ enum {
   PARSE_ERROR
 };
 
-const char *AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool last) {
+// Reads the name and filename parameters of a multipart part's
+// Content-Disposition header line, e.g.
+//   Content-Disposition: form-data; name="file"; filename="a;b.bin"
+// Returns false if an allocation failed.
+bool AsyncWebServerRequest::_parseDispositionParams(const String &line) {
+  const char *p = line.c_str();
+  const char *end = p + line.length();
+
+  // skip the header name and the disposition type
+  while (p < end && *p != ';') {
+    p++;
+  }
+
+  while (p < end) {
+    p++;  // consume ';'
+    p = skip_ows(p, end);
+    const char *key = p;
+    while (p < end && *p != '=' && *p != ';') {
+      p++;
+    }
+    const size_t keyLen = (size_t)(rtrim_ows(key, p) - key);
+    if (p >= end || *p == ';') {
+      continue;  // parameter without a value
+    }
+    p++;  // consume '='
+    p = skip_ows(p, end);
+
+    String value;
+    if (p < end && *p == '"') {
+      p++;  // opening quote
+      while (p < end && *p != '"') {
+        // Browsers and curl send backslashes literally (e.g. a Windows path
+        // or a name ending in a backslash), while older clients escape quotes
+        // as \". So a backslash only escapes a quote that does not end the
+        // value, i.e. one that is not followed by OWS and ';' or the line end.
+        if (*p == '\\' && p + 1 < end && p[1] == '"') {
+          const char *after = skip_ows(p + 2, end);
+          if (after < end && *after != ';') {
+            p++;
+          }
+        }
+        if (!value.concat(*p)) {
+          return false;
+        }
+        p++;
+      }
+      if (p < end) {
+        p++;  // closing quote
+      }
+      while (p < end && *p != ';') {
+        p++;
+      }
+    } else {
+      const char *start = p;
+      while (p < end && *p != ';') {
+        p++;
+      }
+      const char *stop = rtrim_ows(start, p);
+      for (const char *c = start; c < stop; c++) {
+        if (!value.concat(*c)) {
+          return false;
+        }
+      }
+    }
+
+    if (keyLen == sizeof(T_name) - 1 && strncasecmp(key, T_name, keyLen) == 0) {
+      _itemName = value;
+      if (value.length() && !_itemName.length()) {
+        return false;
+      }
+    } else if (keyLen == sizeof(T_filename) - 1 && strncasecmp(key, T_filename, keyLen) == 0) {
+      _itemFilename = value;
+      if (value.length() && !_itemFilename.length()) {
+        return false;
+      }
+      _itemIsFile = true;
+    }
+  }
+  return true;
+}
+
+int AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool last) {
 #define itemWriteByte(b)                        \
   do {                                          \
     _itemSize++;                                \
@@ -874,7 +989,7 @@ const char *AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool la
     } else if (!_itemValue.concat((char)(b))) { \
       /* truncated item value: abort */         \
       async_ws_log_e("Failed to allocate");     \
-      return asyncsrv::T_HTTP_503_HEAD;         \
+      return 503;                               \
     }                                           \
   } while (0)
 
@@ -900,17 +1015,17 @@ const char *AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool la
     // first two bytes (the '--' prefix) are consumed without error.
     if (_parsedLength < 2 && data != '-') {
       _multiParseState = PARSE_ERROR;
-      return nullptr;
+      return 0;
     } else if (_parsedLength - 2 < _boundary.length() && _boundary.c_str()[_parsedLength - 2] != data) {
       _multiParseState = PARSE_ERROR;
-      return nullptr;
+      return 0;
     } else if (_parsedLength - 2 == _boundary.length() && data != '\r') {
       _multiParseState = PARSE_ERROR;
-      return nullptr;
+      return 0;
     } else if (_parsedLength - 3 == _boundary.length()) {
       if (data != '\n') {
         _multiParseState = PARSE_ERROR;
-        return nullptr;
+        return 0;
       }
       _multiParseState = PARSE_HEADERS;
       _itemIsFile = false;
@@ -921,7 +1036,7 @@ const char *AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool la
       // allocation failure rather than continue with a corrupt line.
       if (!_temp.concat((char)data)) {
         async_ws_log_e("Failed to allocate");
-        return asyncsrv::T_HTTP_503_HEAD;
+        return 503;
       }
     }
     if ((char)data == '\n') {
@@ -930,25 +1045,12 @@ const char *AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool la
           _itemType = _temp.substring(14);
           _itemIsFile = true;
         } else if (_temp.length() > 19 && _temp.substring(0, 19).equalsIgnoreCase(T_Content_Disposition)) {
-          _temp = _temp.substring(_temp.indexOf(';') + 2);
-          while (_temp.indexOf(';') > 0) {
-            String name = _temp.substring(0, _temp.indexOf('='));
-            String nameVal = _temp.substring(_temp.indexOf('=') + 2, _temp.indexOf(';') - 1);
-            if (name == T_name) {
-              _itemName = nameVal;
-            } else if (name == T_filename) {
-              _itemFilename = nameVal;
-              _itemIsFile = true;
-            }
-            _temp = _temp.substring(_temp.indexOf(';') + 2);
-          }
-          String name = _temp.substring(0, _temp.indexOf('='));
-          String nameVal = _temp.substring(_temp.indexOf('=') + 2, _temp.length() - 1);
-          if (name == T_name) {
-            _itemName = nameVal;
-          } else if (name == T_filename) {
-            _itemFilename = nameVal;
-            _itemIsFile = true;
+          // Parameters are separated by ';' outside quoted strings, values
+          // are tokens or quoted strings (RFC 7578 §4.2, RFC 6266 §4.1).
+          // Browsers send ';' inside quoted filenames unescaped.
+          if (!_parseDispositionParams(_temp)) {
+            async_ws_log_e("Failed to allocate");
+            return 503;
           }
           // Add the parameters from the content-disposition header to the param list, flagged as POST and File,
           // so that they can be retrieved using getParam(name, isPost=true, isFile=true)
@@ -975,7 +1077,7 @@ const char *AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool la
           _itemBuffer = (uint8_t *)malloc(RESPONSE_STREAM_BUFFER_SIZE);
           if (_itemBuffer == NULL) {
             async_ws_log_e("Failed to allocate");
-            return asyncsrv::T_HTTP_503_HEAD;
+            return 503;
           }
           _itemBufferIndex = 0;
         }
@@ -1089,16 +1191,16 @@ const char *AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool la
       return _parseMultipartPostByte(data, last);
     }
   }
-  return nullptr;
+  return 0;
 }
 
-const char *AsyncWebServerRequest::_parseLine() {
+int AsyncWebServerRequest::_parseLine() {
   if (_parseState == PARSE_REQ_START) {
     if (!_temp.length() || !_parseReqHead()) {
-      return asyncsrv::T_HTTP_400_HEAD;
+      return 400;
     }
     _parseState = PARSE_REQ_HEADERS;
-    return nullptr;
+    return 0;
   }
 
   if (_parseState == PARSE_REQ_HEADERS) {
@@ -1126,7 +1228,7 @@ const char *AsyncWebServerRequest::_parseLine() {
       return _parseReqHeader();
     }
   }
-  return nullptr;
+  return 0;
 }
 
 void AsyncWebServerRequest::_runMiddlewareChain() {
@@ -1163,7 +1265,7 @@ void AsyncWebServerRequest::_send() {
     // connection instead of dereferencing a null response
     if (!_response) {
       async_ws_log_e("Failed to allocate");
-      sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+      sendEmptyResponse(503);
       return;
     }
 
@@ -1171,6 +1273,9 @@ void AsyncWebServerRequest::_send() {
     _client->setRxTimeout(0);
     _response->_respond(this);
     _sent = true;
+    if (_response->_finished()) {
+      _completeRequest();
+    }
   }
 }
 
@@ -1193,16 +1298,29 @@ void AsyncWebServerRequest::abort() {
   }
 }
 
-void AsyncWebServerRequest::sendRawResponse(const char *response) {
-  // write() queues the head and flushes immediately; lwIP defers the FIN until
-  // all queued data is acked, so the error head is delivered before the close.
+void AsyncWebServerRequest::sendRawResponse(const char *response, bool expectClientClose) {
   if (!_sent && _client) {
     _sent = true;
     _paused = false;
     _parseState = PARSE_REQ_END;
-    _client->write(response, strlen(response));
-    _client->close();
+    size_t const len = strlen(response);
+    // lwIP holds a copy once this returns, so nothing need wait for its ACK
+    size_t const written = _client->write(response, len, ASYNC_WRITE_FLAG_COPY);
+    if (expectClientClose && written == len) {
+      _leaveCloseToClient();
+    } else {
+      _client->close();  // the close may be all that ends the response
+    }
   }
+}
+
+void AsyncWebServerRequest::sendEmptyResponse(int code) {
+  char response[96];  // fits any int and the longest reason phrase (31)
+  snprintf_P(
+    response, sizeof(response), PSTR("HTTP/1.1 %d %s\r\nConnection: close\r\n%s: 0\r\n\r\n"), code,
+    reinterpret_cast<const char *>(AsyncWebServerResponse::responseCodeToString(code)), T_Content_Length
+  );
+  sendRawResponse(response, true);
 }
 
 size_t AsyncWebServerRequest::headers() const {
@@ -1399,7 +1517,7 @@ void AsyncWebServerRequest::send(AsyncWebServerResponse *response) {
     if (_response == NULL) {
       // not even the fallback could be allocated: give up on this connection
       async_ws_log_e("Failed to allocate");
-      sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+      sendEmptyResponse(503);
       return;
     }
   }
@@ -1417,7 +1535,7 @@ void AsyncWebServerRequest::redirect(const char *url, int code) {
     // beginResponse could not allocate: send() would dereference a null
     // response, so abort the request instead.
     async_ws_log_e("Failed to allocate");
-    sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    sendEmptyResponse(503);
     return;
   }
   response->addHeader(T_LOCATION, url);
@@ -1499,7 +1617,7 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
     // beginResponse could not allocate: the switch below would dereference
     // a null response, so abort the request instead.
     async_ws_log_e("Failed to allocate");
-    sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    sendEmptyResponse(503);
     return;
   }
 
@@ -1515,7 +1633,7 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
       } else {
         async_ws_log_e("Failed to allocate");
         delete r;
-        sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+        sendEmptyResponse(503);
         return;
       }
 
@@ -1530,7 +1648,7 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
       const AsyncWebServer::DigestAuthContext *digest = _server->_digestAuthContext();
       if (digest == nullptr) {
         delete r;
-        sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+        sendEmptyResponse(503);
         return;
       }
       const String nonce = generateDigestNonce(digest->secret, millis());
@@ -1546,7 +1664,7 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
         if (!header.reserve(len)) {
           async_ws_log_e("Failed to allocate");
           delete r;
-          sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+          sendEmptyResponse(503);
           return;
         }
         header.concat(T_DIGEST_);
@@ -1564,7 +1682,7 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
       } else {
         async_ws_log_e("Failed to allocate");
         delete r;
-        sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+        sendEmptyResponse(503);
         return;
       }
       break;
@@ -1771,10 +1889,10 @@ const char *methodToString(WebRequestMethod method) {
     case AsyncWebRequestMethod::HTTP_REBIND:    return T_REBIND;
     case AsyncWebRequestMethod::HTTP_UNBIND:    return T_UNBIND;
     case AsyncWebRequestMethod::HTTP_ACL:       return T_ACL;
-    /* RFC-5789 */
+    /* RFC 5789 */
     case AsyncWebRequestMethod::HTTP_PATCH: return T_PATCH;
     case AsyncWebRequestMethod::HTTP_PURGE: return T_PURGE;
-    /* RFC-2068, section 19.6.1.2 */
+    /* RFC 2068, section 19.6.1.2 */
     case AsyncWebRequestMethod::HTTP_LINK:   return T_LINK;
     case AsyncWebRequestMethod::HTTP_UNLINK: return T_UNLINK;
     /* RFC 10008 */

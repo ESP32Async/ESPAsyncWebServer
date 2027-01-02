@@ -16,6 +16,16 @@
     - Empty quoted-string boundary (boundary="") → rejected (400)
     - Unterminated quoted-string → rejected (400)
 
+  Covers Content-Disposition parameter parsing (RFC 7578 §4.2 / RFC 6266 §4.1):
+    - ';' inside a quoted filename (browsers and curl send it unescaped)
+    - ';' inside a quoted field name
+    - No whitespace after ';' separators
+    - Token (unquoted) parameter values
+    - Case-insensitive parameter names
+    - Backslashes stay literal in Windows-style paths
+    - '\"' that does not end the value is an escaped quote
+    - Trailing backslash before the closing quote stays literal
+
   ── /upload endpoint (all platforms) ──────────────────────────────────────────
 
   1. Standard token boundary (curl -F generates this automatically):
@@ -106,6 +116,87 @@ curl -v \
 
       After the fix the server must respond 200 and report the received
       parameter(s) without crashing.
+
+  ── /upload endpoint: Content-Disposition use cases ──────────────────────────
+
+  These exercise the Content-Disposition parameter parser.  The header line is
+  parsed per RFC 7578 §4.2 / RFC 6266 §4.1: ';' separates parameters only
+  outside quoted strings, whitespace around ';' and '=' is optional, a value is
+  a token or a quoted string, and parameter names are case-insensitive.
+
+  12. ';' inside a quoted filename — this is what a browser or curl sends for a
+      file named "a;b.bin".  Before the fix the filename arrived as "" in the
+      upload handler:
+
+curl -v -F 'file=@README.md;filename="a;b.bin"' http://192.168.4.1/upload
+
+      Expected: [0] name=file [1] file=filename="a;b.bin" — received
+      parameters must show file=a;b.bin (isFile=1).
+
+  13. ';' inside a quoted field name — before the fix the field was garbled to
+      "f" and the request aborted:
+
+curl -v \
+  -H 'Content-Type: multipart/form-data; boundary=X' \
+  --data-binary $'--X\r\nContent-Disposition: form-data; name="fi;le"; filename="a.bin"\r\nContent-Type: application/octet-stream\r\n\r\nhello\r\n--X--\r\n' \
+  http://192.168.4.1/upload
+
+      Expected: [0] name=fi;le [1] fi;le=a.bin (isFile=1).
+
+  14. No whitespace after ';' — before the fix both parameters were lost:
+
+curl -v \
+  -H 'Content-Type: multipart/form-data; boundary=X' \
+  --data-binary $'--X\r\nContent-Disposition: form-data;name="file";filename="a.bin"\r\nContent-Type: application/octet-stream\r\n\r\nhello\r\n--X--\r\n' \
+  http://192.168.4.1/upload
+
+      Expected: [0] name=file [1] file=a.bin (isFile=1).
+
+  15. Token (unquoted) values — before the fix name/file arrived garbled as
+      "il" / ".bi":
+
+curl -v \
+  -H 'Content-Type: multipart/form-data; boundary=X' \
+  --data-binary $'--X\r\nContent-Disposition: form-data; name=file; filename=a.bin\r\nContent-Type: application/octet-stream\r\n\r\nhello\r\n--X--\r\n' \
+  http://192.168.4.1/upload
+
+      Expected: [0] name=file [1] file=a.bin (isFile=1).
+
+  16. Case-insensitive parameter names — before the fix both parameters were
+      lost:
+
+curl -v \
+  -H 'Content-Type: multipart/form-data; boundary=X' \
+  --data-binary $'--X\r\nContent-Disposition: form-data; NAME="file"; FileName="a.bin"\r\nContent-Type: application/octet-stream\r\n\r\nhello\r\n--X--\r\n' \
+  http://192.168.4.1/upload
+
+      Expected: [0] name=file [1] file=a.bin (isFile=1).
+
+  17. Backslashes stay literal (browsers send Windows paths unescaped):
+
+curl -v -F 'file=@README.md;filename="C:\dir\a.bin"' http://192.168.4.1/upload
+
+      Expected: [1] file=C:\dir\a.bin (isFile=1).
+
+  18. A '\"' that does not end the value is an escaped quote (older clients
+      send filename="a\"b.bin"):
+
+curl -v \
+  -H 'Content-Type: multipart/form-data; boundary=X' \
+  --data-binary $'--X\r\nContent-Disposition: form-data; name="file"; filename="a\\"b.bin"\r\nContent-Type: application/octet-stream\r\n\r\nhello\r\n--X--\r\n' \
+  http://192.168.4.1/upload
+
+      Expected: [1] file=a"b.bin (isFile=1).
+
+  19. Trailing backslash before the closing quote stays literal (curl sends
+      filename="a\" for a file named "a\"):
+
+curl -v \
+  -H 'Content-Type: multipart/form-data; boundary=X' \
+  --data-binary $'--X\r\nContent-Disposition: form-data; name="file"; filename="a\\"\r\nContent-Type: application/octet-stream\r\n\r\nhello\r\n--X--\r\n' \
+  http://192.168.4.1/upload
+
+      Expected: [1] file=a\ (isFile=1).
 
   ── /flash endpoint (ESP32 only) ──────────────────────────────────────────────
 

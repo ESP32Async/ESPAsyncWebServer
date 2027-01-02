@@ -256,6 +256,10 @@ bool AsyncWebServerResponse::_finished() const {
 bool AsyncWebServerResponse::_failed() const {
   return _state == RESPONSE_FAILED;
 }
+bool AsyncWebServerResponse::_clientWillClose(uint8_t version) const {
+  // as _assembleHead() writes the head: HTTP/1.0 gets no Transfer-Encoding
+  return _sendContentLength || (_chunked && version);
+}
 bool AsyncWebServerResponse::_sourceValid() const {
   return false;
 }
@@ -286,7 +290,7 @@ void AsyncBasicResponse::_respond(AsyncWebServerRequest *request) {
     // Head assembly ran out of memory: fail the response instead of sending
     // a corrupted (partial or missing) head.
     _state = RESPONSE_FAILED;
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendEmptyResponse(503);
     return;
   }
   write_send_buffs(request, 0, 0);
@@ -343,12 +347,16 @@ AsyncAbstractResponse::AsyncAbstractResponse(AwsTemplateProcessor callback) : _c
 }
 
 void AsyncAbstractResponse::_respond(AsyncWebServerRequest *request) {
+  if (!request->version()) {
+    // HTTP/1.0 does not know chunked encoding: closing the connection marks the end of the body
+    _chunked = false;
+  }
   addHeader(T_Connection, T_close, false);
   if (!_assembleHead(_assembled_headers, request->version())) {
     // Head assembly ran out of memory: fail the response instead of sending
     // a corrupted (partial or missing) head.
     _state = RESPONSE_FAILED;
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendEmptyResponse(503);
     return;
   }
   _state = RESPONSE_HEADERS;
@@ -400,6 +408,10 @@ size_t AsyncAbstractResponse::write_send_buffs(AsyncWebServerRequest *request, s
     // copy headers buffer to sock buffer
     size_t const pcb_written =
       request->client()->add(_assembled_headers.c_str() + _writtenHeadersLength, _assembled_headers.length() - _writtenHeadersLength, ASYNC_WRITE_FLAG_COPY);
+    if (!pcb_written) {
+      // No bytes were queued, so no ACK can return a credit. Retry on the next poll.
+      return 0;
+    }
     _writtenHeadersLength += pcb_written;
     if (_writtenHeadersLength < _assembled_headers.length()) {
 // we were not able to fit all headers in current buff, send this part here and return later for the rest
@@ -492,8 +504,9 @@ size_t AsyncAbstractResponse::write_send_buffs(AsyncWebServerRequest *request, s
         // Non-chunked data. We can either have a response:
         // - with a known content-length (example: Json response), in that case we pass the remaining length if lower than tcp_win
         // - or with unknown content-length (see LargeResponse example, like ESP32Cam with streaming), in that case we just fill as much as tcp_win allows
+        // - or made from a template (HTTP/1.0 client): _contentLength is the size of the template then, the finished page can be longer and must not be cut
         size_t maxLen = std::min(_send_buffer->size(), tcp_win);
-        if (_contentLength) {
+        if (_contentLength && !_callback) {
           maxLen = _contentLength > _sentLength ? std::min(maxLen, _contentLength - _sentLength) : 0;
         }
 
