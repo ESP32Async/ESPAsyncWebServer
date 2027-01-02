@@ -44,8 +44,9 @@ jobs:
           version: "latest"
           enable-cache: true
           cache-dependency-glob: .github/workflows/build-libretiny.yml
-      - name: Cache PlatformIO home
-        uses: actions/cache@v6
+      - name: Restore PlatformIO home
+        id: platformio-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.platformio
           key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV }}-${{ hashFiles('platformio.ini', '.github/workflows/build-libretiny.yml') }}
@@ -72,3 +73,10 @@ jobs:
             done
           done
           exit "$build_failed"
+
+      - name: Save PlatformIO home
+        if: ${{ github.ref == 'refs/heads/main' && steps.platformio-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV }}-${{ hashFiles('platformio.ini', '.github/workflows/build-libretiny.yml') }}

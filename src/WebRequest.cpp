@@ -1860,6 +1860,14 @@ WebRequestMethod stringToMethod(const String &m) {
     return AsyncWebRequestMethod::HTTP_ACL;
   } else if (m == T_QUERY) {
     return AsyncWebRequestMethod::HTTP_QUERY;
+  } else if (m == T_SUBSCRIBE) {
+    return AsyncWebRequestMethod::HTTP_SUBSCRIBE;
+  } else if (m == T_UNSUBSCRIBE) {
+    return AsyncWebRequestMethod::HTTP_UNSUBSCRIBE;
+  } else if (m == T_NOTIFY) {
+    return AsyncWebRequestMethod::HTTP_NOTIFY;
+  } else if (m == T_MSEARCH) {
+    return AsyncWebRequestMethod::HTTP_MSEARCH;
   } else {
     return AsyncWebRequestMethod::HTTP_INVALID;
   }
@@ -1897,6 +1905,11 @@ const char *methodToString(WebRequestMethod method) {
     case AsyncWebRequestMethod::HTTP_UNLINK: return T_UNLINK;
     /* RFC 10008 */
     case AsyncWebRequestMethod::HTTP_QUERY: return T_QUERY;
+    /* UPnP */
+    case AsyncWebRequestMethod::HTTP_SUBSCRIBE:   return T_SUBSCRIBE;
+    case AsyncWebRequestMethod::HTTP_UNSUBSCRIBE: return T_UNSUBSCRIBE;
+    case AsyncWebRequestMethod::HTTP_NOTIFY:      return T_NOTIFY;
+    case AsyncWebRequestMethod::HTTP_MSEARCH:     return T_MSEARCH;
     // Unsupported
     default: return T_UNKNOWN;
   }
