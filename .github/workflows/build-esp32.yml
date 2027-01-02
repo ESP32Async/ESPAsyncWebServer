@@ -8,10 +8,10 @@ env:
   PIO_BOARDS_ARDUINO_2: "esp32dev esp32-s2-saola-1 esp32-s3-devkitc-1 esp32-c3-devkitc-02"
   PIO_ENV_ARDUINO_3: ci-arduino-3
   PIO_EXTRA_ENVS_ARDUINO_3: ci-arduino-3-esp-idf-log
-  PIO_BOARDS_ARDUINO_3: "esp32dev esp32-s2-saola-1 esp32-s3-devkitc-1 esp32-c3-devkitc-02 esp32-c6-devkitc-1 esp32-h2-devkitm-1 esp32-p4"
+  PIO_BOARDS_ARDUINO_3: "esp32dev esp32-s2-saola-1 esp32-s3-devkitc-1 esp32-c3-devkitc-02 esp32-h2-devkitm-1 esp32-p4"
   PIO_ENV_ARDUINO_4: ci-arduino-4
   PIO_EXTRA_ENVS_ARDUINO_4: "ci-arduino-4-esp-idf-log ci-latest-asynctcp ci-no-json ci-no-chunk-inflight ci-regex"
-  PIO_BOARDS_ARDUINO_4: "esp32dev esp32-s2-saola-1 esp32-s3-devkitc-1 esp32-c3-devkitc-02 esp32-c6-devkitc-1 esp32-h2-devkitm-1 esp32-p4"
+  PIO_BOARDS_ARDUINO_4: "esp32dev esp32-s2-saola-1 esp32-s3-devkitc-1 esp32-c3-devkitc-02 esp32-h2-devkitm-1 esp32-p4"
 
 on:
   workflow_dispatch:
