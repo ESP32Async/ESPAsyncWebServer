@@ -93,7 +93,7 @@ jobs:
 
       - name: Build Arduino Examples
         env:
-          PLATFORMIO_BUILD_CACHE_DIR: ${{ runner.temp }}/platformio-build-cache
+          PLATFORMIO_BUILD_CACHE_DIR: ${{ runner.temp }}/platformio-build-cache/${{ env.PIO_ENV }}
         run: |
           build_failed=0
           read -r -a boards <<< "$PIO_BOARDS"
