@@ -265,14 +265,14 @@ enum AsyncWebRequestMethodType : uint32_t {
   // HTTP_SUBSCRIBE
   // HTTP_UNSUBSCRIBE
 
-  /* RFC-5789 */
+  /* RFC 5789 */
   HTTP_PATCH = 1u << 20,
   HTTP_PURGE = 1u << 21,
 
   /* CalDAV */
   // HTTP_MKCALENDAR
 
-  /* RFC-2068, section 19.6.1.2 */
+  /* RFC 2068, section 19.6.1.2 */
   HTTP_LINK = 1u << 22,
   HTTP_UNLINK = 1u << 23,
 

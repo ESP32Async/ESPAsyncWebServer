@@ -88,7 +88,7 @@ typedef enum {
   WS_CONNECTED,
   WS_DISCONNECTING
 } AwsClientStatus;
-typedef enum {  // RFC6455 frame types, section 5.2
+typedef enum {  // RFC 6455 frame types, section 5.2
   WS_CONTINUATION = 0x0,
   WS_TEXT = 0x1,
   WS_BINARY = 0x2,
@@ -96,7 +96,7 @@ typedef enum {  // RFC6455 frame types, section 5.2
   WS_PING = 0x9,
   WS_PONG = 0xA
 } AwsFrameType;
-typedef enum {  // RFC6455 close reason codes, section 7.4.1
+typedef enum {  // RFC 6455 close reason codes, section 7.4.1
   WS_CLOSE_NORMAL = 1000,
   WS_CLOSE_GOING_AWAY = 1001,
   WS_CLOSE_PROTOCOL_ERROR = 1002,
