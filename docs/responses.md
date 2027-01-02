@@ -645,6 +645,21 @@ request->send(response);
 
 See the [MessagePack example here](https://github.com/ESP32Async/ESPAsyncWebServer/blob/master/examples/arduino/MessagePack/MessagePack.ino).
 
+### Empty response without allocating a response object
+
+```cpp
+request->sendEmptyResponse(503); //Sends 503 Service Unavailable
+return;
+```
+
+Prefer `send(code)`. Use this only to report an error when memory is too low for `send()`. It differs in that:
+
+- The response is sent and the connection released immediately. The request may be destroyed before the call returns, so do not use it afterwards.
+- Default headers, and headers added by middleware, are not sent.
+- It cannot be replaced by a later `send()`, and it discards an earlier one.
+
+Do not use it for 1xx, 204 or 304: it always sends `Content-Length: 0`, which is wrong for those codes.
+
 ## Adding Default Headers
 
 In some cases, such as when working with CORS, or with some sort of custom authentication system,

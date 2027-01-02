@@ -256,6 +256,10 @@ bool AsyncWebServerResponse::_finished() const {
 bool AsyncWebServerResponse::_failed() const {
   return _state == RESPONSE_FAILED;
 }
+bool AsyncWebServerResponse::_clientWillClose(uint8_t version) const {
+  // as _assembleHead() writes the head: HTTP/1.0 gets no Transfer-Encoding
+  return _sendContentLength || (_chunked && version);
+}
 bool AsyncWebServerResponse::_sourceValid() const {
   return false;
 }
@@ -286,7 +290,7 @@ void AsyncBasicResponse::_respond(AsyncWebServerRequest *request) {
     // Head assembly ran out of memory: fail the response instead of sending
     // a corrupted (partial or missing) head.
     _state = RESPONSE_FAILED;
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendEmptyResponse(503);
     return;
   }
   write_send_buffs(request, 0, 0);
@@ -352,7 +356,7 @@ void AsyncAbstractResponse::_respond(AsyncWebServerRequest *request) {
     // Head assembly ran out of memory: fail the response instead of sending
     // a corrupted (partial or missing) head.
     _state = RESPONSE_FAILED;
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendEmptyResponse(503);
     return;
   }
   _state = RESPONSE_HEADERS;

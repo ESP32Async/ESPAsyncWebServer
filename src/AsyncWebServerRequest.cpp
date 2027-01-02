@@ -62,7 +62,7 @@ void AsyncWebServerRequest::send(FS &fs, const String &path, const char *content
  *
  * This function reads the CRC32 checksum (4 bytes) located at the end of a GZIP-compressed file
  * and converts it into an 8-character hexadecimal ETag string (enclosed in double quotes and null-terminated).
- * Double quotes for ETag value are required by RFC9110 section 8.8.3.
+ * Double quotes for ETag value are required by RFC 9110 section 8.8.3.
  *
  * @param gzFile  Opened file handle pointing to the GZIP file.
  * @param eTag    Output buffer to store the generated ETag.

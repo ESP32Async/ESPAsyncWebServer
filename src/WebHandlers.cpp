@@ -154,7 +154,7 @@ bool AsyncStaticWebHandler::_getFile(AsyncWebServerRequest *request) const {
   if (_tempPath == NULL) {
     async_ws_log_e("Failed to allocate");
     request->_tempFile.close();
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendEmptyResponse(503);
     return false;
   }
   snprintf_P(_tempPath, pathLen + 1, PSTR("%s"), path.c_str());
@@ -225,7 +225,7 @@ void AsyncStaticWebHandler::handleRequest(AsyncWebServerRequest *request) {
     if (hadPath && !filename.length()) {
       async_ws_log_e("Failed to allocate");
       request->_tempFile.close();
-      request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+      request->sendEmptyResponse(503);
       return;
     }
   }
@@ -263,7 +263,7 @@ void AsyncStaticWebHandler::handleRequest(AsyncWebServerRequest *request) {
       size_t fileSize = request->_tempFile.size();
       etagValue = static_cast<uint32_t>(fileSize);
     }
-    // RFC9110 Section-8.8.3: Value of the ETag response must be enclosed in double quotes
+    // RFC 9110 Section-8.8.3: Value of the ETag response must be enclosed in double quotes
     snprintf(etag, sizeof(etag), "\"%08" PRIx32 "\"", etagValue);
   } else {
     etag[0] = '\0';
@@ -291,7 +291,7 @@ void AsyncStaticWebHandler::handleRequest(AsyncWebServerRequest *request) {
 
   if (!response) {
     async_ws_log_e("Failed to allocate");
-    request->sendRawResponse(asyncsrv::T_HTTP_503_HEAD);
+    request->sendEmptyResponse(503);
     return;
   }
 
