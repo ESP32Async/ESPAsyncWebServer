@@ -113,8 +113,9 @@ jobs:
           version: "latest"
           enable-cache: true
           cache-dependency-glob: .github/workflows/build-esp32.yml
-      - name: Cache PlatformIO home
-        uses: actions/cache@v6
+      - name: Restore PlatformIO home
+        id: platformio-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.platformio
           key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV_ARDUINO_2 }}-${{ hashFiles('platformio.ini', '.github/workflows/build-esp32.yml') }}
@@ -170,6 +171,13 @@ jobs:
           done
           exit "$build_failed"
 
+      - name: Save PlatformIO home
+        if: ${{ github.ref == 'refs/heads/main' && steps.platformio-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV_ARDUINO_2 }}-${{ hashFiles('platformio.ini', '.github/workflows/build-esp32.yml') }}
+
   platformio-esp32-arduino-3:
     name: ESP32 (pio) - Arduino 3
     runs-on: ubuntu-latest
@@ -188,8 +196,9 @@ jobs:
           enable-cache: true
           cache-dependency-glob: .github/workflows/build-esp32.yml
           save-cache: false
-      - name: Cache PlatformIO home
-        uses: actions/cache@v6
+      - name: Restore PlatformIO home
+        id: platformio-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.platformio
           key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV_ARDUINO_3 }}-${{ hashFiles('platformio.ini', '.github/workflows/build-esp32.yml') }}
@@ -245,6 +254,13 @@ jobs:
           done
           exit "$build_failed"
 
+      - name: Save PlatformIO home
+        if: ${{ github.ref == 'refs/heads/main' && steps.platformio-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV_ARDUINO_3 }}-${{ hashFiles('platformio.ini', '.github/workflows/build-esp32.yml') }}
+
 
   platformio-esp32-arduino-4:
     name: ESP32 (pio) - Arduino 4
@@ -264,8 +280,9 @@ jobs:
           enable-cache: true
           cache-dependency-glob: .github/workflows/build-esp32.yml
           save-cache: false
-      - name: Cache PlatformIO home
-        uses: actions/cache@v6
+      - name: Restore PlatformIO home
+        id: platformio-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.platformio
           key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV_ARDUINO_4 }}-${{ hashFiles('platformio.ini', '.github/workflows/build-esp32.yml') }}
@@ -321,3 +338,10 @@ jobs:
             done
           done
           exit "$build_failed"
+
+      - name: Save PlatformIO home
+        if: ${{ github.ref == 'refs/heads/main' && steps.platformio-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-${{ runner.arch }}-pio-${{ env.PIO_ENV_ARDUINO_4 }}-${{ hashFiles('platformio.ini', '.github/workflows/build-esp32.yml') }}
